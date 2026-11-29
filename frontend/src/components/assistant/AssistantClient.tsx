@@ -17,6 +17,7 @@ import { micButton } from "@/lib/micButton";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useVoiceSTT, useTTS, takeSentences } from "@/hooks/useVoice";
+import { answerLocally, fitMessages, localModelOn, localModelProgress, localModelReady, localModelSupported, localSystemPrompt } from "@/lib/localModel";
 import { matchSystemsCommand } from "@/lib/systems";
 import { triggerSystemsOnline } from "@/components/systems/SystemsOnline";
 import { NotifyPrompt } from "./NotifyPrompt";
@@ -736,6 +737,28 @@ export function AssistantClient({ userName }: { userName?: string }) {
                 });
               } else if (eventType === "error") {
                 const errMsg = parsed.message ?? "Unknown error";
+                // No cloud provider could answer: the model on this device does.
+                if (parsed.code === "no_provider" && !fullText.trim() && localModelOn() && localModelSupported()) {
+                  const show = (content: string) => setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content } : m)));
+                  const waiting = () => show(`_No cloud AI is available right now, so I'm answering on this device. Getting the on-device model ready (${Math.round(localModelProgress() * 100)}%; the first time is a download of about 2 GB)…_`);
+                  const tick = localModelReady() ? undefined : setInterval(waiting, 700);
+                  if (tick) waiting();
+                  let text = "";
+                  const turns = [...historyRef.current.map((h) => ({ role: h.role === "assistant" ? "assistant" as const : "user" as const, content: typeof h.content === "string" ? h.content : "" })).filter((h) => h.content), { role: "user" as const, content: msg }];
+                  const answered = await answerLocally(
+                    fitMessages(localSystemPrompt(agent?.name ?? "JARVIS", userName ?? session?.user?.name?.split(" ")[0]), turns),
+                    (delta) => { clearInterval(tick); text += delta; show(text); },
+                    controller.signal,
+                  );
+                  clearInterval(tick);
+                  if (answered) {
+                    fullText = `${text.trim()}\n\n_Answered on this device because no cloud AI was available, so nothing was sent, opened or searched._`;
+                    if (voiced) { tts.add(text); tts.end(); }
+                    historyRef.current = [...historyRef.current, { role: "user", content: msg }, { role: "assistant", content: text.trim() }];
+                    setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: fullText, streaming: false } : m)));
+                    return;
+                  }
+                }
                 if (voiced) tts.end();
                 setMessages((prev) => prev.map((m) => {
                   if (m.id !== assistantId) return m;
