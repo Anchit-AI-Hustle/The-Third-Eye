@@ -899,6 +899,8 @@ export interface ToolCallCascadeOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Total time this call may wait for rate limits to lift; see LlmCascadeOptions. */
+  patienceMs?: number;
 }
 export interface ToolCallCascadeResult {
   content: string | null;
@@ -965,11 +967,18 @@ function toolCapableOrder(): { provider: string; base: string; model: string; ke
 export async function toolCallCascade(opts: ToolCallCascadeOptions): Promise<ToolCallCascadeResult> {
   const attempts: string[] = [];
   const tokens = estimateTokens([opts.messages, opts.tools]);
+  let patience = opts.patienceMs ?? 0;
   for (const { provider, base, model, key } of toolCapableOrder()) {
     const hp = healthName(provider);
     const local = provider === "ollama";
     const benched = overCap(provider, tokens) ? "request larger than its token cap" : inCooldown(hp) ? "cooling down" : local ? await ownOllamaBlocked() : await benchedReason(hp);
-    if (benched) { attempts.push(`${provider}:${benched}`); continue; }
+    if (benched) {
+      const wait = patience > 0 && !local && !overCap(provider, tokens) ? await rateLimitWait(hp) : null;
+      if (wait === null || wait > patience) { attempts.push(`${provider}:${benched}`); continue; }
+      patience -= wait;
+      await new Promise((r) => setTimeout(r, wait + 250));
+      cooldownUntil.delete(hp);
+    }
     // The user's own model is theirs to choose, so a missing one is reported, not swapped.
     const { res, model: used } = provider === "anthropic"
       ? { res: await callClaudeTools(key, model, opts), model }

@@ -5,7 +5,9 @@
 // Supabase, Stripe, Razorpay, Vercel scripts).
 const CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com https://checkout.razorpay.com https://*.vercel-scripts.com",
+  // cdn.jsdelivr.net: the on-device voice (lib/naturalVoice.ts) and model (lib/localModel.ts) are
+  // imported from it at run time; without it both were blocked and fell back silently.
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com https://checkout.razorpay.com https://*.vercel-scripts.com https://cdn.jsdelivr.net",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",

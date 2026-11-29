@@ -2456,6 +2456,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
       const failures = new Map<string, string>();
       // Real tools run so far this turn, on any tier.
       const toolsRun: string[] = [];
+      const toolResults: { name: string; result: string }[] = [];
 
       // Checklist calls are answered by the ledger, not runTool, and ordered
       // around the real tools in the same batch: plan/start first so the work is
@@ -2504,6 +2505,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
                 result: `${c.name} failed: ${e instanceof Error ? e.message : String(e)}. Tell the user it did not work; do not claim it did.`,
               }));
             }
+            toolResults.push({ name: c.name, result: out[i].result });
             const outcome = classifyResult(out[i].result);
             const key = typeof c.args?.action === "string" ? `${c.name} (${c.args.action})` : c.name;
             if (outcome === "failed") failures.set(key, out[i].result.slice(0, 200));
@@ -2531,6 +2533,22 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
       // Tools already ran (a mail may be sent) and no model can finish the
       // reply: say what ran rather than start the task again elsewhere.
       const endPartial = async () => {
+        // The tools' results are in hand, so any model that can write text can
+        // still finish the reply; it waits out a rate limit to do so.
+        const { llmCascade } = await import("@/lib/llmCascade");
+        const written = await llmCascade({
+          system: `You are ${agentName || "JARVIS"}, a personal assistant${userName ? ` talking to ${userName}` : ""}. The tools listed in the message already ran for this request, and the connection to the model that ran them was lost. Write the final reply to the user from those results: include what they produced (the draft, the answer, the link) in full, and say plainly which part of the request is still not done. Claim nothing the results do not show, and never output anything that looks like a tool call.`,
+          messages: [{ role: "user", content: `Request: ${message.slice(0, 3000)}\n\nTool results:\n${toolResults.map((r) => `- ${r.name}: ${r.result.slice(0, 2500)}`).join("\n").slice(0, 9000)}` }],
+          temperature: 0.4,
+          maxTokens: 2000,
+          patienceMs: 30_000,
+        }).catch(() => null);
+        if (written?.text.trim()) {
+          send("text", { text: `${written.text}${openGap() ?? ""}` });
+          await done({ stop_reason: "partial", model: written.provider, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
+          close();
+          return;
+        }
         send("text", { text: `Done so far: ${[...new Set(toolsRun)].join(", ")}. No AI provider is available to write the rest of the reply right now, so ask again in a minute to continue.${openGap() ?? ""}` });
         await done({ stop_reason: "partial", model: "none", memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
         close();
@@ -2688,7 +2706,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           let usedProvider = "";
           let usedModel = "";
           while (loopGuard2++ < (checklist.planned ? 30 : 8) && Date.now() < deadline && !cancelled) {
-            const out = await toolCallCascade({ messages: toolMessages, tools: openAiTools, temperature: 0.6, maxTokens: 1500 });
+            const out = await toolCallCascade({ messages: toolMessages, tools: openAiTools, temperature: 0.6, maxTokens: 1500, patienceMs: toolsRun.length ? 30_000 : 0 });
             usedProvider = out.provider;
             usedModel = out.model;
 
