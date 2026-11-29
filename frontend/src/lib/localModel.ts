@@ -113,6 +113,8 @@ export async function answerLocally(
     return any;
   } catch (e) {
     console.error("on-device model failed to answer:", e);
+    // A lost GPU device leaves the engine unusable; the next reply loads it afresh from the cache.
+    engine = null;
     return false;
   } finally {
     signal?.removeEventListener("abort", stop);
