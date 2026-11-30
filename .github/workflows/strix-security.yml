@@ -46,7 +46,7 @@ jobs:
     # runner time and an unbounded number of tokens.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           # Strix looks at history to understand what changed.
           fetch-depth: 0

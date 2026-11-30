@@ -27,7 +27,7 @@ jobs:
       run:
         working-directory: android-native
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - name: Build and test
         run: ./gradlew assembleDebug testDebugUnitTest --no-daemon
