@@ -81,3 +81,35 @@ export async function clickConsentAndObserveApp(page, button, appOrigin, { timeo
   }
   return { returnedToApp: true, clickReportedError: !!clickError };
 }
+
+/**
+ * Google's consent UI can have more than one Continue/Allow page. Advance only
+ * visible genuine Google buttons, capped at three actions. Observe the real
+ * callback rather than trusting a click return value. No credentials, CAPTCHA,
+ * or second-factor controls are automated.
+ */
+export async function finishGoogleConsent(page, appOrigin, { maxSteps = 3, returnWaitMs = 8000 } = {}) {
+  for (let i = 0; i < maxSteps; i++) {
+    if (isApplicationSettings(page.url(), appOrigin)) return { returnedToApp: true, steps: i };
+    if (!isGoogleOAuthPage(page.url()))
+      throw new Error(`Consent left the trusted Google authorization origin without reaching the app: ${safePageLocation(page.url())}`);
+    const action = page.getByRole("button", { name: /^(Continue|Allow)$/ }).first();
+    try { await action.waitFor({ state: "visible", timeout: 15000 }); }
+    catch { throw new Error(`No visible Google Continue/Allow button at ${safePageLocation(page.url())}; this may require an interactive Google security challenge.`); }
+    try { await action.click({ noWaitAfter: true, timeout: 10000 }); }
+    catch {
+      // Playwright can throw during the legitimate Google → app redirect.
+      // Check the navigation rather than retrying the same action.
+    }
+    if (isApplicationSettings(page.url(), appOrigin))
+      return { returnedToApp: true, steps: i + 1 };
+    try {
+      await page.waitForURL((url) => isApplicationSettings(url, appOrigin), {
+        timeout: returnWaitMs, waitUntil: "domcontentloaded",
+      });
+    } catch { /* Google may have moved to its next legitimate consent page */ }
+    if (isApplicationSettings(page.url(), appOrigin))
+      return { returnedToApp: true, steps: i + 1 };
+  }
+  throw new Error(`Google consent did not return to the app after ${maxSteps} verified Continue/Allow steps. Last page: ${safePageLocation(page.url())}`);
+}
