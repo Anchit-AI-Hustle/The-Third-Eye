@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { chromium } from "playwright-core";
 import { validEmail, readDemoSettings, resolveDemoSettings, saveDemoSettings } from "./demo-config.mjs";
-import { clickConnectAndObserveGoogle, clickConsentAndObserveApp, safePageLocation } from "./oauth-navigation.mjs";
+import { clickConnectAndObserveGoogle, finishGoogleConsent, safePageLocation } from "./oauth-navigation.mjs";
 import { parseSignalStats, usableCaptureFrame } from "./capture-quality.mjs";
 
 const MODE = process.argv[2];
@@ -488,11 +488,8 @@ async function record() {
     await app.screenshot({ path: join(OUT, "evidence-google-consent.png") });
     mark("oauth_consent", { clientId: consentClientId, scopes: REQUIRED_FEATURE_SCOPES });
     await say("consent");
-    const allowButton = app.getByRole("button", { name: /^(Continue|Allow)$/ });
-    await waitFor(app, "real Google Continue or Allow permission decision", allowButton, 20000);
-    const consentReturn = await clickConsentAndObserveApp(app, allowButton.first(), APP);
-    log("Real Google consent returned to the application." +
-      (consentReturn.clickReportedError ? " A Playwright cross-origin navigation race was safely recognized." : ""));
+    const consentReturn = await finishGoogleConsent(app, APP);
+    log(`Real Google consent returned to the application after ${consentReturn.steps} confirmed Google Continue/Allow step(s).`);
     // Verify the actual backend grant, not just a success banner or a page redirect.
     const statusRes = await app.request.get(`${APP}/api/connect/google/status`);
     need(statusRes.ok(), "Cannot read Google connection status after consent.");
