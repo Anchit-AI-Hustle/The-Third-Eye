@@ -468,6 +468,9 @@ async function record() {
       await click(app, "Go to the-third-eye… (unsafe)", app.getByText(/^Go to .*\(unsafe\)$/), app.getByRole("button", { name: /^Continue$/ }));
     }
     await waitFor(app, "the consent screen", app.getByText(/wants (access|additional access)|Select all|Send email on your behalf/i));
+    // Preserve the original, genuine Google consent screen with the app name
+    // before scrolling to its permission descriptions. Never fake the UI.
+    await app.screenshot({ path: join(OUT, "evidence-google-consent-overview.png") });
     // Google's URL changes while it renders consent and may remove client_id.
     // Preserve the true OAuth authorization request before that navigation.
     const consentUrl = new URL(app.url());
