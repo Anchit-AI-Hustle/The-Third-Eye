@@ -24,8 +24,18 @@ import { createInterface } from "node:readline/promises";
 import { chromium } from "playwright-core";
 import { validEmail, readDemoSettings, resolveDemoSettings, saveDemoSettings } from "./demo-config.mjs";
 import { clickConnectAndObserveGoogle, safePageLocation } from "./oauth-navigation.mjs";
+import { parseSignalStats, usableCaptureFrame } from "./capture-quality.mjs";
 
 const MODE = process.argv[2];
+const AUTO = process.env.DEMO_AUTONOMOUS !== "0";
+function foregroundChrome() {
+  // macOS may keep Terminal in front even after Playwright changes browser tabs.
+  // Best-effort focus for visible capture; screen preflight still catches blank media.
+  if (process.platform !== "darwin") return;
+  const script = 'tell application "Google Chrome" to activate';
+  const result = spawnSync("osascript", ["-e", script], { encoding: "utf8" });
+  if (result.status !== 0) log("macOS could not confirm Chrome foreground; capture will be checked independently.");
+}
 const APP = (process.env.APP_URL ?? "https://the-third-eye.anchit-tandon.com").replace(/\/$/, "");
 let TEST_EMAIL = "";
 let RECIPIENT = "";
@@ -227,6 +237,17 @@ function previewRecording(videoPath, previewPath) {
   return previewPath;
 }
 
+function verifyCaptureQuality(videoPath) {
+  const quality = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "info",
+    "-i", videoPath, "-vf", "signalstats,metadata=mode=print",
+    "-frames:v", "1", "-f", "null", "-"], { encoding: "utf8" });
+  need(quality.status === 0, "Unable to inspect the screen-capture frame for blankness.");
+  const stats = parseSignalStats(quality.stderr);
+  need(usableCaptureFrame(stats),
+    `Screen capture is black, blank or not measurable: ${JSON.stringify(stats)}. Check Terminal screen recording permission or SCREEN display index; no misleading video will be produced.`);
+  return stats;
+}
+
 // ─── record ──────────────────────────────────────────────────────────────────
 async function record() {
   need(existsSync(PROFILE), "Chrome demo profile is missing. Run npm run demo:setup once to sign in to Google.");
@@ -254,20 +275,27 @@ async function record() {
   // The app's one-time "Activate Assistant" permissions dialog would cover the first scenes.
   try { await app.getByRole("button", { name: /^Skip$/ }).first().click({ timeout: 4000 }); } catch { /* already answered */ }
 
-  // macOS asks once per session whether this terminal may capture the screen. A
-  // throwaway second of capture raises that prompt here, off camera.
+  // Fully automatic preflight: capture and inspect actual FFmpeg frames.
+  // No Preview app is opened (which could otherwise cover Chrome while filming).
+  await app.bringToFront();
+  foregroundChrome();
+  await sleep(1000);
   const warmupPath = join(OUT, "warmup.mp4");
   const warm = await startRecorder(warmupPath);
-  log("Screen capture is controlled by FFmpeg; no macOS recording toolbar is expected.");
+  log("FFmpeg is capturing the display; no macOS recording toolbar is expected.");
   await sleep(1600);
   await stopRecorder(warm.ff);
   const previewPath = previewRecording(warmupPath, join(OUT, "capture-preview.png"));
-  spawnSync("open", [previewPath], { stdio: "ignore" });
-  log(`Inspect the captured screenshot: ${previewPath}`);
-  const approval = (await rl.question("\x1b[33mDoes the preview CLEARLY show Chrome and its address bar, not a black screen or desktop? Type YES to begin the real recording: \x1b[0m")).trim().toUpperCase();
-  need(approval === "YES", `Screen recording was not verified. Check Screen Recording permissions and SCREEN device index. Preview: ${previewPath}`);
+  const stats = verifyCaptureQuality(warmupPath);
+  log(`Automatic capture preflight passed: ${previewPath} (luma ${stats.yavg.toFixed(1)}; range ${(stats.ymax - stats.ymin).toFixed(1)}).`);
+  if (!AUTO) {
+    spawnSync("open", [previewPath], { stdio: "ignore" });
+    const approval = (await rl.question("Does the screenshot clearly show the correct Chrome tab? Type YES: ")).trim().toUpperCase();
+    need(approval === "YES", "The capture preview was not approved.");
+  }
   await app.bringToFront();
-  await sleep(800);
+  foregroundChrome();
+  await sleep(700);
 
   const raw = join(OUT, "raw.mp4");
   const { ff, t0 } = await startRecorder(raw);
