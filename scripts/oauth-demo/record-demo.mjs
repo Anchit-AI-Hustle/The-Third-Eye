@@ -25,6 +25,7 @@ import { chromium } from "playwright-core";
 import { validEmail, readDemoSettings, resolveDemoSettings, saveDemoSettings } from "./demo-config.mjs";
 import { clickConnectAndObserveGoogle, finishGoogleConsent, safePageLocation } from "./oauth-navigation.mjs";
 import { parseSignalStats, usableCaptureFrame } from "./capture-quality.mjs";
+import { parseGoogleAuthorizationRequest, checkRequestedFeatureScopes, consentTextHints } from "./scope-evidence.mjs";
 
 const MODE = process.argv[2];
 const AUTO = process.env.DEMO_AUTONOMOUS !== "0";
@@ -71,7 +72,7 @@ const LINES = {
   signin: "The Third Eye signs users in with their Google identity. Gmail and Calendar access are requested separately, only when a user chooses Connect Google in Account and Connections.",
   connect: "In Settings, under Connections, I click Connect Google. This opens the OAuth consent screen under review.",
   clientId: "This is the live Google OAuth authorization for the Third Eye Google Cloud project 5 2 9 5 5 3 3 0 8 9 7 6. The video records the actual Google permission screen, not a mockup.",
-  consent: "All services are expanded so each permission is readable. The app requests exactly three scopes: gmail dot readonly, gmail dot send, and calendar dot events dot owned dot readonly. Nothing else. I allow all three.",
+  consent: "This is the actual Google authorization screen. The Third Eye requests Gmail read only, Gmail send, and read only events on calendars I own. I will approve the requested permissions here, then confirm which permissions Google actually granted after returning to the app.",
   connected: "Back in the app, Settings shows Google connected with the three permissions that were granted.",
   sourceMail: "To demonstrate Gmail reading with a reproducible test, the assistant has sent an action-item email to my own Google inbox. Here is that newly received message, including the task and its deadline.",
   scan: "Gmail read only powers the Task Tracker. Scan now reads this newly received email and turns the action item from its body into an actual task. Gmail metadata does not provide message bodies and cannot extract this task.",
@@ -432,12 +433,15 @@ async function record() {
     // /api/connect/google already forces prompt=consent, even for connected
     // accounts. Never revoke a working grant merely to demonstrate the flow.
     let observedOauthClientId = "";
+    let observedRequestedScopes = [];
     app.on("request", (request) => {
-      try {
-        const u = new URL(request.url());
-        if (u.hostname === "accounts.google.com" && u.searchParams.get("client_id")?.startsWith(EXPECTED_CLIENT_PREFIX))
-          observedOauthClientId = u.searchParams.get("client_id") || "";
-      } catch { /* unrelated request */ }
+      // Capture Google's *real* original authorization request before its
+      // consent UI transitions to a URL without readable scope identifiers.
+      const proof = parseGoogleAuthorizationRequest(request.url());
+      if (proof?.clientId.startsWith(EXPECTED_CLIENT_PREFIX)) {
+        observedOauthClientId = proof.clientId;
+        observedRequestedScopes = proof.requestedScopes;
+      }
     });
     await say("connect");
     const connectLink = app.getByRole("link", { name: /Connect Google|Reconnect/ });
@@ -464,13 +468,21 @@ async function record() {
       await click(app, "Go to the-third-eye… (unsafe)", app.getByText(/^Go to .*\(unsafe\)$/), app.getByRole("button", { name: /^Continue$/ }));
     }
     await waitFor(app, "the consent screen", app.getByText(/wants (access|additional access)|Select all|Send email on your behalf/i));
+    // Preserve the original, genuine Google consent screen with the app name
+    // before scrolling to its permission descriptions. Never fake the UI.
+    await app.screenshot({ path: join(OUT, "evidence-google-consent-overview.png") });
     // Google's URL changes while it renders consent and may remove client_id.
     // Preserve the true OAuth authorization request before that navigation.
     const consentUrl = new URL(app.url());
-    const consentClientId = observedOauthClientId || consentUrl.searchParams.get("client_id");
+    const directProof = parseGoogleAuthorizationRequest(consentUrl);
+    const consentClientId = observedOauthClientId || directProof?.clientId;
     need(consentUrl.hostname === "accounts.google.com" && !!consentClientId?.startsWith(EXPECTED_CLIENT_PREFIX),
       "Consent proof missing: real accounts.google.com consent and the jarvis-anchit client ID must both be observed. Stop and correct OAuth configuration.");
-    log("Verified the actual Google authorization request and project client ID.");
+    const scopesFromGoogle = observedRequestedScopes.length ? observedRequestedScopes : (directProof?.requestedScopes ?? []);
+    const requestCheck = checkRequestedFeatureScopes(scopesFromGoogle, REQUIRED_FEATURE_SCOPES);
+    need(requestCheck.valid,
+      `The actual Google authorization request is missing required scope IDs: ${requestCheck.missing.join(", ") || "unavailable"}. Check live OAuth scope configuration before filming.`);
+    log("Verified original Google authorization request, matching client ID and all three requested scope identifiers.");
     marks.zoomFrom = now();
     await say("clientId");
     marks.zoomTo = now();
@@ -486,16 +498,22 @@ async function record() {
       const line = app.getByText(t);
       if (await line.first().isVisible().catch(() => false)) { await line.first().scrollIntoViewIfNeeded(); await line.first().hover(); await sleep(2200); }
     }
+    // Capture the genuine Google UI. Permission labels can be rephrased,
+    // localized, wrapped across DOM elements or omitted on a re-consent screen.
+    // Treat text as a visual-review hint, never as proof that the OAuth scope
+    // itself is absent. The real requested and *granted* scope IDs are checked.
     const consentText = await app.locator("body").innerText();
-    const scopeProof = [
-      { scope: "gmail.readonly", pattern: /(?:read|view|see)[^\r\n]{0,120}(?:gmail|email)|(?:gmail|email)[^\r\n]{0,120}(?:read|view|see)/i },
-      { scope: "gmail.send", pattern: /send[^\r\n]{0,120}(?:gmail|email)|(?:gmail|email)[^\r\n]{0,120}send/i },
-      { scope: "calendar.events.owned.readonly", pattern: /(?:event|calendar)[^\r\n]{0,120}(?:own|calendar)|(?:own)[^\r\n]{0,120}(?:event|calendar)/i },
-    ];
-    const absent = scopeProof.filter((s) => !s.pattern.test(consentText)).map((s) => s.scope);
-    need(absent.length === 0, `The expanded Google permission screen is missing readable descriptions for: ${absent.join(", ")}. Do not submit a video with collapsed or incorrect scopes.`);
+    const visibleTextHints = consentTextHints(consentText);
+    if (!visibleTextHints.gmailRead || !visibleTextHints.gmailSend || !visibleTextHints.calendar) {
+      log("Google permission wording differs from the recorder's text hints. Continuing only because Google's requested scope IDs match; inspect the genuine consent capture for visual approval.");
+    }
     await app.screenshot({ path: join(OUT, "evidence-google-consent.png") });
-    mark("oauth_consent", { clientId: consentClientId, scopes: REQUIRED_FEATURE_SCOPES });
+    mark("oauth_consent", {
+      clientId: consentClientId,
+      scopes: scopesFromGoogle.filter((scope) => REQUIRED_FEATURE_SCOPES.includes(scope)),
+      visibleTextHints,
+      manualVisualReviewRequired: true,
+    });
     await say("consent");
     const consentReturn = await finishGoogleConsent(app, APP);
     log(`Real Google consent returned to the application after ${consentReturn.steps} confirmed Google Continue/Allow step(s).`);
