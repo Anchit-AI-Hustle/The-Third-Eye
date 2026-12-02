@@ -626,6 +626,13 @@ async function record() {
     await goAccountSettings();
     await waitFor(app, "Disconnect control", app.getByRole("button", { name: /^Disconnect$/ }), 20000);
     await say("revoke");
+  } catch (err) {
+    // Preserve an on-device screenshot of the actual failed scene. Do not upload
+    // OAuth query parameters, account cookies, or other secrets to GitHub.
+    const shot = join(OUT, `failed-autonomous-step-${Date.now()}.png`);
+    try { await app.screenshot({ path: shot }); } catch { /* browser may have closed */ }
+    log(`Autonomous run stopped without publishing a final video. Raw capture and local diagnostic: ${raw}, ${shot}`);
+    throw err;
   } finally {
     await stopRecorder(ff);
     log(`Partial or full raw capture saved to: ${raw}`);
