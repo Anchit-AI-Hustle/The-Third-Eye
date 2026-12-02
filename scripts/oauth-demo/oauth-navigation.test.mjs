@@ -1,0 +1,69 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  clickConnectAndObserveGoogle,
+  isGoogleOAuthPage,
+  safePageLocation,
+} from "./oauth-navigation.mjs";
+
+test("recognizes genuine Google HTTPS authorization host only", () => {
+  assert.equal(isGoogleOAuthPage("https://accounts.google.com/signin/oauth/id?client_id=123"), true);
+  assert.equal(isGoogleOAuthPage("https://accounts.google.com/o/oauth2/v2/auth"), true);
+  assert.equal(isGoogleOAuthPage("http://accounts.google.com/signin/oauth/id"), false);
+  assert.equal(isGoogleOAuthPage("https://accounts.google.com.evil.test/signin/oauth/id"), false);
+  assert.equal(isGoogleOAuthPage("https://the-third-eye.anchit-tandon.com/settings"), false);
+});
+
+test("a click that throws after reaching Google is not a failed OAuth transition", async () => {
+  let url = "https://the-third-eye.anchit-tandon.com/settings?tab=account";
+  let waitForUrlCalls = 0;
+  const page = {
+    url: () => url,
+    waitForURL: async () => { waitForUrlCalls++; },
+  };
+  const link = {
+    click: async ({ noWaitAfter }) => {
+      assert.equal(noWaitAfter, true);
+      url = "https://accounts.google.com/signin/oauth/id?state=REDACT-ME&client_id=529553308976-abc";
+      throw new Error("Page navigation interrupted click");
+    },
+  };
+  const result = await clickConnectAndObserveGoogle(page, link);
+  assert.deepEqual(result, { reachedGoogle: true, clickReportedError: true });
+  assert.equal(waitForUrlCalls, 0);
+});
+
+test("the click may complete first and the navigation later", async () => {
+  let url = "https://the-third-eye.anchit-tandon.com/settings?tab=account";
+  const page = {
+    url: () => url,
+    waitForURL: async (predicate) => {
+      url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=529553308976-abc";
+      assert.equal(predicate(new URL(url)), true);
+    },
+  };
+  const link = { click: async () => {} };
+  const result = await clickConnectAndObserveGoogle(page, link);
+  assert.deepEqual(result, { reachedGoogle: true, clickReportedError: false });
+});
+
+test("a click failure without real Google navigation must stop with a redacted error", async () => {
+  const page = {
+    url: () => "https://the-third-eye.anchit-tandon.com/settings?connect=google_pending&state=secret",
+    waitForURL: async () => { throw new Error("timeout"); },
+  };
+  const link = { click: async () => { throw new Error("not actionable"); } };
+  await assert.rejects(
+    clickConnectAndObserveGoogle(page, link),
+    (error) => {
+      assert.match(error.message, /did not open the genuine accounts\.google\.com/);
+      assert.doesNotMatch(error.message, /state=secret|connect=google_pending/);
+      return true;
+    },
+  );
+});
+
+test("OAuth URLs containing codes/state are never printed with their sensitive query", () => {
+  const value = "https://accounts.google.com/signin/oauth/id?state=sensitive&code=abc#token";
+  assert.equal(safePageLocation(value), "https://accounts.google.com/signin/oauth/id");
+});
