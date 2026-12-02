@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { chromium } from "playwright-core";
 import { validEmail, readDemoSettings, resolveDemoSettings, saveDemoSettings } from "./demo-config.mjs";
-import { clickConnectAndObserveGoogle, safePageLocation } from "./oauth-navigation.mjs";
+import { clickConnectAndObserveGoogle, clickConsentAndObserveApp, safePageLocation } from "./oauth-navigation.mjs";
 import { parseSignalStats, usableCaptureFrame } from "./capture-quality.mjs";
 
 const MODE = process.argv[2];
@@ -436,7 +436,19 @@ async function record() {
     const navigation = await clickConnectAndObserveGoogle(app, connectLink.first());
     log("Connect Google opened the real accounts.google.com authorization flow." +
       (navigation.clickReportedError ? " Playwright reported a navigation-race click error, but the verified Google page was reached." : ""));
-    await maybe(app.getByText(TEST_EMAIL, { exact: false }));
+    // Select the correct pre-authenticated Google account only on an actual
+    // account chooser. Never click the displayed account email on a consent
+    // screen, which could open an unrelated account management route.
+    const chooserVisible = await app.getByText(/Choose an account|Select an account/i).first()
+      .isVisible({ timeout: 3500 }).catch(() => false);
+    if (chooserVisible) {
+      await click(app, "Select the approved test account",
+        app.getByText(TEST_EMAIL, { exact: false }));
+    }
+    const passwordPrompt = app.locator('input[type="password"], input[name="Passwd"]');
+    if (await passwordPrompt.first().isVisible().catch(() => false)) {
+      throw new Error("Google requires fresh account authentication. Sign in to the approved test account using npm run demo:setup, then rerun. Credentials and security challenges are never bypassed.");
+    }
     // Unverified apps get Google's "hasn't verified this app" notice first: Advanced → Go to … (unsafe).
     if (await app.getByText(/hasn.t verified this app/i).first().isVisible({ timeout: 5000 }).catch(() => false)) {
       await click(app, "Advanced", app.getByText(/^Advanced$/));
@@ -476,8 +488,11 @@ async function record() {
     await app.screenshot({ path: join(OUT, "evidence-google-consent.png") });
     mark("oauth_consent", { clientId: consentClientId, scopes: REQUIRED_FEATURE_SCOPES });
     await say("consent");
-    await click(app, "Continue / Allow", app.getByRole("button", { name: /^(Continue|Allow)$/ }));
-    await app.waitForURL(/\/settings/, { timeout: 60000 });
+    const allowButton = app.getByRole("button", { name: /^(Continue|Allow)$/ });
+    await waitFor(app, "real Google Continue or Allow permission decision", allowButton, 20000);
+    const consentReturn = await clickConsentAndObserveApp(app, allowButton.first(), APP);
+    log("Real Google consent returned to the application." +
+      (consentReturn.clickReportedError ? " A Playwright cross-origin navigation race was safely recognized." : ""));
     // Verify the actual backend grant, not just a success banner or a page redirect.
     const statusRes = await app.request.get(`${APP}/api/connect/google/status`);
     need(statusRes.ok(), "Cannot read Google connection status after consent.");
