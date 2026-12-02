@@ -251,7 +251,7 @@ function verifyCaptureQuality(videoPath) {
 // ─── record ──────────────────────────────────────────────────────────────────
 async function record() {
   need(existsSync(PROFILE), "Chrome demo profile is missing. Run npm run demo:setup once to sign in to Google.");
-  await prepareDemoSettings({ requireCalendar: true });
+  await prepareDemoSettings({ requireCalendar: !AUTO });
   need(spawnSync("which", ["ffmpeg"]).status === 0, "Install ffmpeg: brew install ffmpeg");
   mkdirSync(OUT, { recursive: true });
   // Preserve the previous output rather than confusing it with this run.
@@ -261,8 +261,10 @@ async function record() {
     renameSync(finalPath, archive);
     log(`Archived old video to ${archive}; a new final MP4 will exist only after this run passes.`);
   }
-  need(CALENDAR_EVENT.trim().length >= 3,
-    "Set DEMO_EVENT_TITLE to an existing, non-sensitive event title on the test account's primary Google Calendar. This is required to prove the read-only feature.");
+  // Autonomous runs discover or create an explicit disposable test event later,
+  // through the real Google Calendar website. No Calendar write OAuth scope is added.
+  if (!AUTO) need(CALENDAR_EVENT.trim().length >= 3,
+    "Set DEMO_EVENT_TITLE to a current-week event on your primary Calendar.");
   log("Rendering narration…");
   const dur = renderVoice();
 
@@ -552,20 +554,49 @@ async function record() {
     await mail.screenshot({ path: join(OUT, "evidence-gmail-sent.png") });
     await say("sent");
 
-    // 6 — calendar.events.owned.readonly
-    log("Scene 6: calendar");
-    await mail.goto("https://calendar.google.com/calendar/u/0/r/week");
-    await sleep(4000);
-    const googleCalendarText = await mail.locator("body").innerText();
-    need(googleCalendarText.toLowerCase().includes(CALENDAR_EVENT.toLowerCase()),
-      `Google Calendar does not visibly show the event "${CALENDAR_EVENT}". Ensure it is on the test account's calendar in the current week.`);
+    // 6 — calendar.events.owned.readonly, fully self-navigated.
+    log("Scene 6: Calendar owned-event read");
+    await mail.goto("https://calendar.google.com/calendar/u/0/r/week", { waitUntil: "domcontentloaded" });
+    await waitFor(mail, "the real Google Calendar week view", mail.locator("body"), 30000);
+    await sleep(2200);
+
+    let eventTitle = CALENDAR_EVENT.trim();
+    let calendarText = await mail.locator("body").innerText();
+    if (!eventTitle || !calendarText.toLowerCase().includes(eventTitle.toLowerCase())) {
+      // A previously saved event may belong to an old week. In autonomous mode
+      // create a clearly labeled throwaway event in the test account's calendar
+      // using Google's first-party UI; the app itself still only READS events.
+      need(AUTO, `Calendar event "${eventTitle}" is not visible in this week. Set DEMO_EVENT_TITLE or use autonomous mode.`);
+      eventTitle = `The Third Eye OAuth review test ${RUN_TAG}`;
+      log(`Creating a current-week Google Calendar test fixture in the authorized test account: ${eventTitle}`);
+      const create = mail.getByRole("button", { name: /^Create$/i })
+        .or(mail.getByRole("button", { name: /Create event/i }));
+      await click(mail, "Google Calendar Create", create);
+      const eventChoice = mail.getByRole("menuitem", { name: /^Event$/i })
+        .or(mail.getByText(/^Event$/));
+      if (await eventChoice.first().isVisible().catch(() => false))
+        await click(mail, "Calendar Event option", eventChoice);
+      const titleInput = mail.getByRole("textbox", { name: /title|event name/i })
+        .or(mail.getByPlaceholder(/Add title|Title/i));
+      await waitFor(mail, "new Calendar event title field", titleInput, 20000);
+      await titleInput.first().fill(eventTitle);
+      await click(mail, "Save test Calendar event", mail.getByRole("button", { name: /^Save$/i }));
+      // Wait for the actual source Calendar to render it before claiming it.
+      await waitFor(mail, "newly created Calendar event", mail.getByText(eventTitle, { exact: false }), 30000);
+      CALENDAR_EVENT = eventTitle;
+      saveDemoSettings(SETTINGS_PATH, { testEmail: TEST_EMAIL, recipient: RECIPIENT, calendarEvent: CALENDAR_EVENT });
+    }
+    calendarText = await mail.locator("body").innerText();
+    need(calendarText.toLowerCase().includes(eventTitle.toLowerCase()),
+      `Google Calendar did not visibly display real test event "${eventTitle}".`);
     await mail.screenshot({ path: join(OUT, "evidence-calendar-source.png") });
     await say("calendarSource");
     await app.bringToFront();
-    await ask("What's on my calendar this week?");
-    await waitFor(app, `Assistant calendar result containing "${CALENDAR_EVENT}"`,
-      app.getByText(CALENDAR_EVENT, { exact: false }), 60000);
-    mark("calendar_read", { eventTitle: CALENDAR_EVENT });
+    foregroundChrome();
+    await ask("What's on my calendar this week? Include the exact event titles.");
+    await waitFor(app, `Assistant read-only Calendar result containing "${eventTitle}"`,
+      app.getByText(eventTitle, { exact: false }), 60000);
+    mark("calendar_read", { eventTitle });
     await app.screenshot({ path: join(OUT, "evidence-calendar-assistant.png") });
     await say("calendar");
 
