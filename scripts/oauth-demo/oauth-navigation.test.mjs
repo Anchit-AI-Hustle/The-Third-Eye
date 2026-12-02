@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   clickConnectAndObserveGoogle,
+  clickConsentAndObserveApp,
+  isApplicationSettings,
   isGoogleOAuthPage,
   safePageLocation,
 } from "./oauth-navigation.mjs";
@@ -66,4 +68,41 @@ test("a click failure without real Google navigation must stop with a redacted e
 test("OAuth URLs containing codes/state are never printed with their sensitive query", () => {
   const value = "https://accounts.google.com/signin/oauth/id?state=sensitive&code=abc#token";
   assert.equal(safePageLocation(value), "https://accounts.google.com/signin/oauth/id");
+});
+
+test("Google Allow can throw after the real app callback has already landed", async () => {
+  let url = "https://accounts.google.com/signin/oauth/id";
+  const page = {
+    url: () => url,
+    waitForURL: async () => { throw new Error("should not wait again"); },
+  };
+  const allow = { click: async () => {
+    url = "https://the-third-eye.anchit-tandon.com/settings?connect=google_connected&state=hidden";
+    throw new Error("navigation interrupted click");
+  } };
+  const result = await clickConsentAndObserveApp(page, allow,
+    "https://the-third-eye.anchit-tandon.com");
+  assert.deepEqual(result, { returnedToApp: true, clickReportedError: true });
+});
+
+test("Google Allow can complete before the app callback, which must be observed", async () => {
+  const page = {
+    url: () => "https://accounts.google.com/signin/oauth/id",
+    waitForURL: async (pred) => assert.equal(pred(new URL("https://the-third-eye.anchit-tandon.com/settings?connect=google_connected")), true),
+  };
+  const result = await clickConsentAndObserveApp(page, { click: async () => {} },
+    "https://the-third-eye.anchit-tandon.com");
+  assert.equal(result.returnedToApp, true);
+});
+
+test("an unrelated or fake return URL cannot pass OAuth callback validation", async () => {
+  assert.equal(isApplicationSettings("https://not-the-third-eye.anchit-tandon.com/settings", "https://the-third-eye.anchit-tandon.com"), false);
+  assert.equal(isApplicationSettings("https://the-third-eye.anchit-tandon.com/settings", "https://the-third-eye.anchit-tandon.com"), true);
+  const page = {
+    url: () => "https://accounts.google.com/signin/oauth/id?code=SECRET",
+    waitForURL: async () => { throw new Error("timeout"); },
+  };
+  await assert.rejects(clickConsentAndObserveApp(page, { click: async () => {} },
+    "https://the-third-eye.anchit-tandon.com"),
+    (error) => !error.message.includes("SECRET") && error.message.includes("did not return"));
 });
