@@ -11,7 +11,7 @@
     "cap:android": "cap sync android && cap open android",
     "demo:setup": "npm --prefix scripts/oauth-demo install && npm --prefix scripts/oauth-demo run setup",
     "demo:record": "npm --prefix scripts/oauth-demo run record",
-    "demo": "npm run demo:setup && npm run demo:record"
+    "demo": "npm run demo:record"
   },
   "keywords": [],
   "author": "",
