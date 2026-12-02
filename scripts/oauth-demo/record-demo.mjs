@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { chromium } from "playwright-core";
 import { validEmail, readDemoSettings, resolveDemoSettings, saveDemoSettings } from "./demo-config.mjs";
+import { clickConnectAndObserveGoogle, safePageLocation } from "./oauth-navigation.mjs";
 
 const MODE = process.argv[2];
 const APP = (process.env.APP_URL ?? "https://the-third-eye.anchit-tandon.com").replace(/\/$/, "");
@@ -295,7 +296,7 @@ async function record() {
     }
     const shot = join(OUT, `failed-click-${Date.now()}.png`);
     try { await page.screenshot({ path: shot }); } catch { /* page may be closed */ }
-    throw new Error(`Could not click the required real UI action "${label}" at ${page.url()}. Screenshot: ${shot}. Recording aborted instead of skipping evidence.`);
+    throw new Error(`Could not click the required real UI action "${label}" at ${safePageLocation(page.url())}. Screenshot: ${shot}. Recording aborted instead of skipping evidence.`);
   };
   // For screens Google shows only sometimes (account chooser, re-consent).
   const maybe = async (loc, ms = 5000) => {
@@ -307,7 +308,7 @@ async function record() {
     } catch {
       const shot = join(OUT, `failed-scene-${Date.now()}.png`);
       try { await page.screenshot({ path: shot }); } catch { /* page may be closed */ }
-      throw new Error(`Required screen "${label}" did not appear at ${page.url()}. Screenshot (local only): ${shot}. Recording stopped rather than fabricating evidence.`);
+      throw new Error(`Required screen "${label}" did not appear at ${safePageLocation(page.url())}. Screenshot (local only): ${shot}. Recording stopped rather than fabricating evidence.`);
     }
   };
   const assertSignedIn = async () => {
@@ -322,7 +323,7 @@ async function record() {
       }
       await sleep(1500);
     }
-    throw new Error(`The Third Eye Google sign-in never completed for ${TEST_EMAIL}. Finish the real sign-in in Chrome before recording consent. Current URL: ${app.url()}`);
+    throw new Error(`The Third Eye Google sign-in never completed for ${TEST_EMAIL}. Finish the real sign-in in Chrome before recording consent. Current page: ${safePageLocation(app.url())}`);
   };
   const goAccountSettings = async () => {
     await app.goto(`${APP}/settings?tab=account`);
@@ -400,7 +401,11 @@ async function record() {
       } catch { /* unrelated request */ }
     });
     await say("connect");
-    await click(app, "Connect Google", app.getByRole("link", { name: /Connect Google|Reconnect/ }));
+    const connectLink = app.getByRole("link", { name: /Connect Google|Reconnect/ });
+    await waitFor(app, "Connect Google link", connectLink, 15000);
+    const navigation = await clickConnectAndObserveGoogle(app, connectLink.first());
+    log("Connect Google opened the real accounts.google.com authorization flow." +
+      (navigation.clickReportedError ? " Playwright reported a navigation-race click error, but the verified Google page was reached." : ""));
     await maybe(app.getByText(TEST_EMAIL, { exact: false }));
     // Unverified apps get Google's "hasn't verified this app" notice first: Advanced → Go to … (unsafe).
     if (await app.getByText(/hasn.t verified this app/i).first().isVisible({ timeout: 5000 }).catch(() => false)) {
