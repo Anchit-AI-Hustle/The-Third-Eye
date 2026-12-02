@@ -17,6 +17,7 @@ const EXPECTED = [
   "https://www.googleapis.com/auth/calendar.events.owned.readonly",
 ];
 const SCREENSHOTS = [
+  "evidence-google-consent-overview.png",
   "evidence-google-consent.png",
   "evidence-gmail-task.png",
   "evidence-gmail-fixture-sent.png",
