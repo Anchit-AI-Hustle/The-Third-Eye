@@ -23,8 +23,28 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { chromium } from "playwright-core";
 import { validEmail, readDemoSettings, resolveDemoSettings, saveDemoSettings } from "./demo-config.mjs";
+import { clickConnectAndObserveGoogle, finishGoogleConsent, safePageLocation } from "./oauth-navigation.mjs";
+import { parseSignalStats, usableCaptureFrame } from "./capture-quality.mjs";
 
 const MODE = process.argv[2];
+const AUTO = process.env.DEMO_AUTONOMOUS !== "0";
+function foregroundChrome() {
+  // macOS can keep Terminal in front after a Playwright tab switch. Activate
+  // Chrome at the OS window level as well as calling page.bringToFront().
+  if (process.platform !== "darwin") return;
+  const activate = spawnSync("osascript", ["-e",
+    'tell application "Google Chrome" to activate'], { encoding: "utf8" });
+  if (activate.status !== 0) {
+    log("macOS could not activate Chrome automatically. Verify Apple Events permissions if the captured display is wrong.");
+    return;
+  }
+  const front = spawnSync("osascript", ["-e",
+    'tell application "System Events" to get name of first application process whose frontmost is true'], { encoding: "utf8" });
+  if (front.status === 0 && !/Google Chrome/i.test(front.stdout.trim())) {
+    need(false, `Screen recording would show "${front.stdout.trim()}" rather than Google Chrome. Activate Chrome and check macOS automation/recording permissions.`);
+  }
+  if (front.status !== 0) log("macOS frontmost-window check unavailable; the FFmpeg capture and final MP4 still require visual QA.");
+}
 const APP = (process.env.APP_URL ?? "https://the-third-eye.anchit-tandon.com").replace(/\/$/, "");
 let TEST_EMAIL = "";
 let RECIPIENT = "";
@@ -59,7 +79,7 @@ const LINES = {
   sendAsk: "gmail dot send lets the Assistant send an email I ask for. It drafts the message and shows me the recipient, subject and body.",
   sendConfirm: "Nothing is sent until I press Confirm.",
   sent: "Here is the effect on my Google account. The message is now in my Gmail Sent folder, sent from my own address. The app also uses gmail dot send to email me reminders and a daily task briefing I switch on. gmail dot send is the narrowest scope that can send.",
-  calendarSource: "These are the events on my own Google Calendar this week.",
+  calendarSource: "Here is a genuine event in the test account Google Calendar. The event is created and displayed in Google Calendar itself. Next, The Third Eye reads the same event using its separate read only permission.",
   calendar: "calendar dot events dot owned dot readonly lets the Assistant answer questions about my schedule. It lists events on calendars I own, with titles, times and locations, which free busy data does not include. It is read-only. The app never creates, edits or deletes events.",
   revoke: "Users can disconnect at any time using this control. If they choose to disconnect, the app revokes the grant at Google and deletes the locally stored token. For this demonstration, I am leaving the test account connected so reviewers can inspect it. Thank you.",
 };
@@ -226,10 +246,21 @@ function previewRecording(videoPath, previewPath) {
   return previewPath;
 }
 
+function verifyCaptureQuality(videoPath) {
+  const quality = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "info",
+    "-i", videoPath, "-vf", "signalstats,metadata=mode=print",
+    "-frames:v", "1", "-f", "null", "-"], { encoding: "utf8" });
+  need(quality.status === 0, "Unable to inspect the screen-capture frame for blankness.");
+  const stats = parseSignalStats(quality.stderr);
+  need(usableCaptureFrame(stats),
+    `Screen capture is black, blank or not measurable: ${JSON.stringify(stats)}. Check Terminal screen recording permission or SCREEN display index; no misleading video will be produced.`);
+  return stats;
+}
+
 // ─── record ──────────────────────────────────────────────────────────────────
 async function record() {
   need(existsSync(PROFILE), "Chrome demo profile is missing. Run npm run demo:setup once to sign in to Google.");
-  await prepareDemoSettings({ requireCalendar: true });
+  await prepareDemoSettings({ requireCalendar: !AUTO });
   need(spawnSync("which", ["ffmpeg"]).status === 0, "Install ffmpeg: brew install ffmpeg");
   mkdirSync(OUT, { recursive: true });
   // Preserve the previous output rather than confusing it with this run.
@@ -239,8 +270,10 @@ async function record() {
     renameSync(finalPath, archive);
     log(`Archived old video to ${archive}; a new final MP4 will exist only after this run passes.`);
   }
-  need(CALENDAR_EVENT.trim().length >= 3,
-    "Set DEMO_EVENT_TITLE to an existing, non-sensitive event title on the test account's primary Google Calendar. This is required to prove the read-only feature.");
+  // Autonomous runs discover or create an explicit disposable test event later,
+  // through the real Google Calendar website. No Calendar write OAuth scope is added.
+  if (!AUTO) need(CALENDAR_EVENT.trim().length >= 3,
+    "Set DEMO_EVENT_TITLE to a current-week event on your primary Calendar.");
   log("Rendering narration…");
   const dur = renderVoice();
 
@@ -253,20 +286,27 @@ async function record() {
   // The app's one-time "Activate Assistant" permissions dialog would cover the first scenes.
   try { await app.getByRole("button", { name: /^Skip$/ }).first().click({ timeout: 4000 }); } catch { /* already answered */ }
 
-  // macOS asks once per session whether this terminal may capture the screen. A
-  // throwaway second of capture raises that prompt here, off camera.
+  // Fully automatic preflight: capture and inspect actual FFmpeg frames.
+  // No Preview app is opened (which could otherwise cover Chrome while filming).
+  await app.bringToFront();
+  foregroundChrome();
+  await sleep(1000);
   const warmupPath = join(OUT, "warmup.mp4");
   const warm = await startRecorder(warmupPath);
-  log("Screen capture is controlled by FFmpeg; no macOS recording toolbar is expected.");
+  log("FFmpeg is capturing the display; no macOS recording toolbar is expected.");
   await sleep(1600);
   await stopRecorder(warm.ff);
   const previewPath = previewRecording(warmupPath, join(OUT, "capture-preview.png"));
-  spawnSync("open", [previewPath], { stdio: "ignore" });
-  log(`Inspect the captured screenshot: ${previewPath}`);
-  const approval = (await rl.question("\x1b[33mDoes the preview CLEARLY show Chrome and its address bar, not a black screen or desktop? Type YES to begin the real recording: \x1b[0m")).trim().toUpperCase();
-  need(approval === "YES", `Screen recording was not verified. Check Screen Recording permissions and SCREEN device index. Preview: ${previewPath}`);
+  const stats = verifyCaptureQuality(warmupPath);
+  log(`Automatic capture preflight passed: ${previewPath} (luma ${stats.yavg.toFixed(1)}; range ${(stats.ymax - stats.ymin).toFixed(1)}).`);
+  if (!AUTO) {
+    spawnSync("open", [previewPath], { stdio: "ignore" });
+    const approval = (await rl.question("Does the screenshot clearly show the correct Chrome tab? Type YES: ")).trim().toUpperCase();
+    need(approval === "YES", "The capture preview was not approved.");
+  }
   await app.bringToFront();
-  await sleep(800);
+  foregroundChrome();
+  await sleep(700);
 
   const raw = join(OUT, "raw.mp4");
   const { ff, t0 } = await startRecorder(raw);
@@ -295,7 +335,7 @@ async function record() {
     }
     const shot = join(OUT, `failed-click-${Date.now()}.png`);
     try { await page.screenshot({ path: shot }); } catch { /* page may be closed */ }
-    throw new Error(`Could not click the required real UI action "${label}" at ${page.url()}. Screenshot: ${shot}. Recording aborted instead of skipping evidence.`);
+    throw new Error(`Could not click the required real UI action "${label}" at ${safePageLocation(page.url())}. Screenshot: ${shot}. Recording aborted instead of skipping evidence.`);
   };
   // For screens Google shows only sometimes (account chooser, re-consent).
   const maybe = async (loc, ms = 5000) => {
@@ -307,7 +347,7 @@ async function record() {
     } catch {
       const shot = join(OUT, `failed-scene-${Date.now()}.png`);
       try { await page.screenshot({ path: shot }); } catch { /* page may be closed */ }
-      throw new Error(`Required screen "${label}" did not appear at ${page.url()}. Screenshot (local only): ${shot}. Recording stopped rather than fabricating evidence.`);
+      throw new Error(`Required screen "${label}" did not appear at ${safePageLocation(page.url())}. Screenshot (local only): ${shot}. Recording stopped rather than fabricating evidence.`);
     }
   };
   const assertSignedIn = async () => {
@@ -322,7 +362,7 @@ async function record() {
       }
       await sleep(1500);
     }
-    throw new Error(`The Third Eye Google sign-in never completed for ${TEST_EMAIL}. Finish the real sign-in in Chrome before recording consent. Current URL: ${app.url()}`);
+    throw new Error(`The Third Eye Google sign-in never completed for ${TEST_EMAIL}. Finish the real sign-in in Chrome before recording consent. Current page: ${safePageLocation(app.url())}`);
   };
   const goAccountSettings = async () => {
     await app.goto(`${APP}/settings?tab=account`);
@@ -400,8 +440,24 @@ async function record() {
       } catch { /* unrelated request */ }
     });
     await say("connect");
-    await click(app, "Connect Google", app.getByRole("link", { name: /Connect Google|Reconnect/ }));
-    await maybe(app.getByText(TEST_EMAIL, { exact: false }));
+    const connectLink = app.getByRole("link", { name: /Connect Google|Reconnect/ });
+    await waitFor(app, "Connect Google link", connectLink, 15000);
+    const navigation = await clickConnectAndObserveGoogle(app, connectLink.first());
+    log("Connect Google opened the real accounts.google.com authorization flow." +
+      (navigation.clickReportedError ? " Playwright reported a navigation-race click error, but the verified Google page was reached." : ""));
+    // Select the correct pre-authenticated Google account only on an actual
+    // account chooser. Never click the displayed account email on a consent
+    // screen, which could open an unrelated account management route.
+    const chooserVisible = await app.getByText(/Choose an account|Select an account/i).first()
+      .isVisible({ timeout: 3500 }).catch(() => false);
+    if (chooserVisible) {
+      await click(app, "Select the approved test account",
+        app.getByText(TEST_EMAIL, { exact: false }));
+    }
+    const passwordPrompt = app.locator('input[type="password"], input[name="Passwd"]');
+    if (await passwordPrompt.first().isVisible().catch(() => false)) {
+      throw new Error("Google requires fresh account authentication. Sign in to the approved test account using npm run demo:setup, then rerun. Credentials and security challenges are never bypassed.");
+    }
     // Unverified apps get Google's "hasn't verified this app" notice first: Advanced → Go to … (unsafe).
     if (await app.getByText(/hasn.t verified this app/i).first().isVisible({ timeout: 5000 }).catch(() => false)) {
       await click(app, "Advanced", app.getByText(/^Advanced$/));
@@ -441,8 +497,8 @@ async function record() {
     await app.screenshot({ path: join(OUT, "evidence-google-consent.png") });
     mark("oauth_consent", { clientId: consentClientId, scopes: REQUIRED_FEATURE_SCOPES });
     await say("consent");
-    await click(app, "Continue / Allow", app.getByRole("button", { name: /^(Continue|Allow)$/ }));
-    await app.waitForURL(/\/settings/, { timeout: 60000 });
+    const consentReturn = await finishGoogleConsent(app, APP);
+    log(`Real Google consent returned to the application after ${consentReturn.steps} confirmed Google Continue/Allow step(s).`);
     // Verify the actual backend grant, not just a success banner or a page redirect.
     const statusRes = await app.request.get(`${APP}/api/connect/google/status`);
     need(statusRes.ok(), "Cannot read Google connection status after consent.");
@@ -519,20 +575,49 @@ async function record() {
     await mail.screenshot({ path: join(OUT, "evidence-gmail-sent.png") });
     await say("sent");
 
-    // 6 — calendar.events.owned.readonly
-    log("Scene 6: calendar");
-    await mail.goto("https://calendar.google.com/calendar/u/0/r/week");
-    await sleep(4000);
-    const googleCalendarText = await mail.locator("body").innerText();
-    need(googleCalendarText.toLowerCase().includes(CALENDAR_EVENT.toLowerCase()),
-      `Google Calendar does not visibly show the event "${CALENDAR_EVENT}". Ensure it is on the test account's calendar in the current week.`);
+    // 6 — calendar.events.owned.readonly, fully self-navigated.
+    log("Scene 6: Calendar owned-event read");
+    await mail.goto("https://calendar.google.com/calendar/u/0/r/week", { waitUntil: "domcontentloaded" });
+    await waitFor(mail, "the real Google Calendar week view", mail.locator("body"), 30000);
+    await sleep(2200);
+
+    let eventTitle = CALENDAR_EVENT.trim();
+    let calendarText = await mail.locator("body").innerText();
+    if (!eventTitle || !calendarText.toLowerCase().includes(eventTitle.toLowerCase())) {
+      // A previously saved event may belong to an old week. In autonomous mode
+      // create a clearly labeled throwaway event in the test account's calendar
+      // using Google's first-party UI; the app itself still only READS events.
+      need(AUTO, `Calendar event "${eventTitle}" is not visible in this week. Set DEMO_EVENT_TITLE or use autonomous mode.`);
+      eventTitle = `The Third Eye OAuth review test ${RUN_TAG}`;
+      log(`Creating a current-week Google Calendar test fixture in the authorized test account: ${eventTitle}`);
+      const create = mail.getByRole("button", { name: /^Create$/i })
+        .or(mail.getByRole("button", { name: /Create event/i }));
+      await click(mail, "Google Calendar Create", create);
+      const eventChoice = mail.getByRole("menuitem", { name: /^Event$/i })
+        .or(mail.getByText(/^Event$/));
+      if (await eventChoice.first().isVisible().catch(() => false))
+        await click(mail, "Calendar Event option", eventChoice);
+      const titleInput = mail.getByRole("textbox", { name: /title|event name/i })
+        .or(mail.getByPlaceholder(/Add title|Title/i));
+      await waitFor(mail, "new Calendar event title field", titleInput, 20000);
+      await titleInput.first().fill(eventTitle);
+      await click(mail, "Save test Calendar event", mail.getByRole("button", { name: /^Save$/i }));
+      // Wait for the actual source Calendar to render it before claiming it.
+      await waitFor(mail, "newly created Calendar event", mail.getByText(eventTitle, { exact: false }), 30000);
+      CALENDAR_EVENT = eventTitle;
+      saveDemoSettings(SETTINGS_PATH, { testEmail: TEST_EMAIL, recipient: RECIPIENT, calendarEvent: CALENDAR_EVENT });
+    }
+    calendarText = await mail.locator("body").innerText();
+    need(calendarText.toLowerCase().includes(eventTitle.toLowerCase()),
+      `Google Calendar did not visibly display real test event "${eventTitle}".`);
     await mail.screenshot({ path: join(OUT, "evidence-calendar-source.png") });
     await say("calendarSource");
     await app.bringToFront();
-    await ask("What's on my calendar this week?");
-    await waitFor(app, `Assistant calendar result containing "${CALENDAR_EVENT}"`,
-      app.getByText(CALENDAR_EVENT, { exact: false }), 60000);
-    mark("calendar_read", { eventTitle: CALENDAR_EVENT });
+    foregroundChrome();
+    await ask("What's on my calendar this week? Include the exact event titles.");
+    await waitFor(app, `Assistant read-only Calendar result containing "${eventTitle}"`,
+      app.getByText(eventTitle, { exact: false }), 60000);
+    mark("calendar_read", { eventTitle });
     await app.screenshot({ path: join(OUT, "evidence-calendar-assistant.png") });
     await say("calendar");
 
@@ -541,6 +626,13 @@ async function record() {
     await goAccountSettings();
     await waitFor(app, "Disconnect control", app.getByRole("button", { name: /^Disconnect$/ }), 20000);
     await say("revoke");
+  } catch (err) {
+    // Preserve an on-device screenshot of the actual failed scene. Do not upload
+    // OAuth query parameters, account cookies, or other secrets to GitHub.
+    const shot = join(OUT, `failed-autonomous-step-${Date.now()}.png`);
+    try { await app.screenshot({ path: shot }); } catch { /* browser may have closed */ }
+    log(`Autonomous run stopped without publishing a final video. Raw capture and local diagnostic: ${raw}, ${shot}`);
+    throw err;
   } finally {
     await stopRecorder(ff);
     log(`Partial or full raw capture saved to: ${raw}`);
