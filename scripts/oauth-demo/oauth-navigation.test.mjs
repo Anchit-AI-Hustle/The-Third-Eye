@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   clickConnectAndObserveGoogle,
   clickConsentAndObserveApp,
+  finishGoogleConsent,
   isApplicationSettings,
   isGoogleOAuthPage,
   safePageLocation,
@@ -105,4 +106,36 @@ test("an unrelated or fake return URL cannot pass OAuth callback validation", as
   await assert.rejects(clickConsentAndObserveApp(page, { click: async () => {} },
     "https://the-third-eye.anchit-tandon.com"),
     (error) => !error.message.includes("SECRET") && error.message.includes("did not return"));
+});
+
+test("self-navigates multiple genuine Continue and Allow pages until app callback", async () => {
+  let url = "https://accounts.google.com/signin/oauth/id";
+  let steps = 0;
+  const locator = {
+    waitFor: async () => {},
+    click: async () => {
+      steps++;
+      if (steps === 1) url = "https://accounts.google.com/signin/oauth/id?part=second";
+      if (steps === 2) {
+        url = "https://the-third-eye.anchit-tandon.com/settings?connect=google_connected";
+        throw new Error("navigation race during callback");
+      }
+    },
+  };
+  const page = {
+    url: () => url,
+    getByRole: () => ({ first: () => locator }),
+    waitForURL: async () => { throw new Error("no direct return from first Continue"); },
+  };
+  const result = await finishGoogleConsent(page, "https://the-third-eye.anchit-tandon.com");
+  assert.deepEqual(result, { returnedToApp: true, steps: 2 });
+});
+
+test("self-navigation refuses to claim consent on a non-Google or missing permission page", async () => {
+  const page = {
+    url: () => "https://phishing.example.com/permission",
+    getByRole: () => ({ first: () => { throw new Error("should not click"); } }),
+  };
+  await assert.rejects(finishGoogleConsent(page,
+    "https://the-third-eye.anchit-tandon.com"), /trusted Google authorization origin/);
 });
