@@ -51,3 +51,33 @@ export async function clickConnectAndObserveGoogle(page, link, { timeoutMs = 300
   // navigation, the intended transition has actually happened.
   return { reachedGoogle: true, clickReportedError: !!clickError };
 }
+
+export function isApplicationSettings(value, appOrigin) {
+  try {
+    const u = value instanceof URL ? value : new URL(value);
+    return u.protocol === "https:" && u.origin === new URL(appOrigin).origin &&
+      u.pathname === "/settings";
+  } catch { return false; }
+}
+
+export async function clickConsentAndObserveApp(page, button, appOrigin, { timeoutMs = 60000 } = {}) {
+  let clickError;
+  try {
+    await button.click({ noWaitAfter: true, timeout: 10000 });
+  } catch (error) {
+    clickError = error;
+  }
+  if (!isApplicationSettings(page.url(), appOrigin)) {
+    try {
+      await page.waitForURL((url) => isApplicationSettings(url, appOrigin), {
+        timeout: timeoutMs, waitUntil: "domcontentloaded",
+      });
+    } catch {
+      throw new Error(
+        `Google consent did not return to the application's Settings page. Last page: ${safePageLocation(page.url())}.` +
+        (clickError ? " The consent click also reported an error." : "")
+      );
+    }
+  }
+  return { returnedToApp: true, clickReportedError: !!clickError };
+}
