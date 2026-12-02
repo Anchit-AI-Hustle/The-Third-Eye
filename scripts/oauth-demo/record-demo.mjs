@@ -29,12 +29,21 @@ import { parseSignalStats, usableCaptureFrame } from "./capture-quality.mjs";
 const MODE = process.argv[2];
 const AUTO = process.env.DEMO_AUTONOMOUS !== "0";
 function foregroundChrome() {
-  // macOS may keep Terminal in front even after Playwright changes browser tabs.
-  // Best-effort focus for visible capture; screen preflight still catches blank media.
+  // macOS can keep Terminal in front after a Playwright tab switch. Activate
+  // Chrome at the OS window level as well as calling page.bringToFront().
   if (process.platform !== "darwin") return;
-  const script = 'tell application "Google Chrome" to activate';
-  const result = spawnSync("osascript", ["-e", script], { encoding: "utf8" });
-  if (result.status !== 0) log("macOS could not confirm Chrome foreground; capture will be checked independently.");
+  const activate = spawnSync("osascript", ["-e",
+    'tell application "Google Chrome" to activate'], { encoding: "utf8" });
+  if (activate.status !== 0) {
+    log("macOS could not activate Chrome automatically. Verify Apple Events permissions if the captured display is wrong.");
+    return;
+  }
+  const front = spawnSync("osascript", ["-e",
+    'tell application "System Events" to get name of first application process whose frontmost is true'], { encoding: "utf8" });
+  if (front.status === 0 && !/Google Chrome/i.test(front.stdout.trim())) {
+    need(false, `Screen recording would show "${front.stdout.trim()}" rather than Google Chrome. Activate Chrome and check macOS automation/recording permissions.`);
+  }
+  if (front.status !== 0) log("macOS frontmost-window check unavailable; the FFmpeg capture and final MP4 still require visual QA.");
 }
 const APP = (process.env.APP_URL ?? "https://the-third-eye.anchit-tandon.com").replace(/\/$/, "");
 let TEST_EMAIL = "";
