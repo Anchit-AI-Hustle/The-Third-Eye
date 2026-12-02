@@ -1,6 +1,10 @@
-# Google OAuth reviewer video — real-screen recorder
+# Google OAuth reviewer video — autonomous real-screen recorder
 
 The Third Eye / Google Cloud project `jarvis-anchit` (`529553308976`).
+
+**Normal mode is autonomous.** After the initial Google sign-in is established, `npm run demo:record` self-navigates the live app and Google permission screens, creates current-run Gmail test messages, captures real Gmail/Calendar evidence, narrates and assembles the MP4, and runs structural QC. A `DEMO_AUTONOMOUS=0` override retains manual preview confirmation.
+
+**Important:** Google's password/2FA/CAPTCHA/account-security challenges must still be completed by the authorized user; the recorder cannot bypass them. Unverified Google scopes or a reviewer allowlist failure also block a truthful video. Never submit an incomplete recording.
 
 This utility records the **actual** Chrome app + Google consent flow using FFmpeg display capture; it is not a video generator and must never substitute screenshots, recreated OAuth UI or claimed actions that were not performed. Google is the final authority on approval. The macOS recorder does not display the normal screenshot/recording toolbar.
 
@@ -8,7 +12,7 @@ This utility records the **actual** Chrome app + Google consent flow using FFmpe
 
 - Mac with Chrome, Node and FFmpeg (`brew install ffmpeg`), with **Screen & System Audio Recording** permission for Terminal/FFmpeg in System Settings → Privacy & Security. Use one monitor where Chrome is visible. Do not let personal notifications appear in the capture.
 - An **approved Google test account** signed into the dedicated Chrome profile `~/.third-eye-demo-chrome`. The app session email must match `TEST_EMAIL`. The production `GOOGLE_CONNECT_USERS` setting must allow this account, and the deployed app must have the same OAuth client and redirect URI as Google Cloud.
-- **One non-sensitive Google Calendar event** on the test account's **primary** calendar during the current week, with a recognizable title such as `OAuth Verification Demo Meeting`. Set `DEMO_EVENT_TITLE` to that exact title. The script will verify the event is visible in both the Google Calendar week view and the Assistant response. No Calendar write permission is requested.
+- **Calendar demonstration:** The recorder can use a configured real event with `DEMO_EVENT_TITLE` if it is visible this week. Otherwise, autonomous mode creates one clearly named **test event in the authorized test Google Calendar through its real website**, then verifies that the read-only Third Eye app can retrieve that event. This creates a genuine event on that account; delete the test fixture after the verification review if no longer needed. The app itself requests **no Calendar write scope**.
 - No test email setup is required. The recorder now uses **the actual app** to send a unique action-item message to the same test Gmail account. It checks the message in Gmail Sent and Inbox, scans the resulting task, then demonstrates a second sent email. `RECIPIENT` defaults to `TEST_EMAIL` when omitted; a real existing second mailbox is preferred if available.
 
 ## Run again without setting environment variables
@@ -52,7 +56,9 @@ npm run demo:record
 
 If you only control one Gmail account, `RECIPIENT` can be omitted; the recorder will send test messages to `TEST_EMAIL`. Never use `@example.com` as the recipient.
 
-The script captures a warmup, opens `out/capture-preview.png`, and requests `YES` only when it **actually displays Chrome and its address bar**. Then it logs `RECORDING LIVE`. If the screenshot is dark, blank or shows another monitor, **do not approve the preview**. Fix screen permission and/or set `SCREEN` to the correct AVFoundation video device index.
+The script brings Chrome forward, captures a warmup, saves `out/capture-preview.png` and automatically measures frame brightness and range to reject blank/black captures. It then logs `RECORDING LIVE` and records without requiring `YES`. The luma check cannot guarantee the right window or legibility; inspect the finished video and preview afterward. If the screenshot contains the wrong monitor, fix macOS permission and/or set `SCREEN` to the correct AVFoundation video device index.
+
+To explicitly require manual preview approval, prefix the command with `DEMO_AUTONOMOUS=0`.
 
 ## Required scenes (enforced, not inferred from a timer)
 
@@ -103,9 +109,9 @@ Supply `SCREEN=<video device number>` in front of the record command and inspect
 
 **No fresh Gmail task:** The assistant must really send its self-addressed task email and Gmail must receive it. Ensure Gmail ingest isn't in cooldown and the app's AI extractor is configured. Look at `failed-scene-*.png` and app logs rather than claiming success after an unrelated scan.
 
-**Calendar event missing:** The name in `DEMO_EVENT_TITLE` must match a visible event in this week's primary calendar. Use an existing test event or create one through Google Calendar (not through The Third Eye).
+**Calendar event missing:** By default the script opens the Google Calendar site and creates a uniquely titled test event if the configured one is not visible in the current week. If Google's Calendar interface changes or refuses to create it, the recorder aborts with a screenshot rather than inventing an event. For manual mode supply a real event using `DEMO_EVENT_TITLE`.
 
-**Previously signed-in account:** The recorder detects and shows the authenticated test account rather than clicking an absent login button.
+**Previously signed-in account:** The recorder detects and shows the authenticated test account rather than clicking an absent login button. Google account selection, consent navigation, Gmail proof, and Calendar proof are automatically navigated. A Google password or identity verification request requires one-time user sign-in through `npm run demo:setup` before rerunning.
 
 **Script crash:** Partial `raw.mp4` may exist and is worth inspecting; no new finished MP4 is published on failure.
 
