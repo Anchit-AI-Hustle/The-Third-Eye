@@ -28,6 +28,8 @@ jobs:
         run: node --test scripts/oauth-demo/demo-config.test.mjs
       - name: Verify Google OAuth navigation is recognized after cross-origin click races
         run: node --test scripts/oauth-demo/oauth-navigation.test.mjs
+      - name: Verify autonomous screen-capture quality checks
+        run: node --test scripts/oauth-demo/capture-quality.test.mjs
       - name: Verify no private footage tracked
         run: |
           ! git ls-files 'scripts/oauth-demo/out/*' | grep .
