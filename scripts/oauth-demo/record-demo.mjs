@@ -70,7 +70,7 @@ const LINES = {
   sendAsk: "gmail dot send lets the Assistant send an email I ask for. It drafts the message and shows me the recipient, subject and body.",
   sendConfirm: "Nothing is sent until I press Confirm.",
   sent: "Here is the effect on my Google account. The message is now in my Gmail Sent folder, sent from my own address. The app also uses gmail dot send to email me reminders and a daily task briefing I switch on. gmail dot send is the narrowest scope that can send.",
-  calendarSource: "These are the events on my own Google Calendar this week.",
+  calendarSource: "Here is a genuine event in the test account Google Calendar. The event is created and displayed in Google Calendar itself. Next, The Third Eye reads the same event using its separate read only permission.",
   calendar: "calendar dot events dot owned dot readonly lets the Assistant answer questions about my schedule. It lists events on calendars I own, with titles, times and locations, which free busy data does not include. It is read-only. The app never creates, edits or deletes events.",
   revoke: "Users can disconnect at any time using this control. If they choose to disconnect, the app revokes the grant at Google and deletes the locally stored token. For this demonstration, I am leaving the test account connected so reviewers can inspect it. Thank you.",
 };
