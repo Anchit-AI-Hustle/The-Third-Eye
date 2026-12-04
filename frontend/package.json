@@ -46,7 +46,7 @@
     "remark-gfm": "^4.0.0",
     "stripe": "^22.5.0",
     "supabase": "^3.2.0",
-    "tailwind-merge": "^3.7.1",
+    "tailwind-merge": "^3.7.2",
     "three": "^0.187.0",
     "unpdf": "1.9.1",
     "web-push": "^4.0.0",
