@@ -12,7 +12,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.13.0",
+    "@anthropic-ai/sdk": "^1.18.0",
     "@google/generative-ai": "^0.24.1",
     "@radix-ui/react-avatar": "^1.3.1",
     "@radix-ui/react-dialog": "^1.3.1",
@@ -21,7 +21,7 @@
     "@radix-ui/react-separator": "^1.2.0",
     "@radix-ui/react-slot": "^1.5.0",
     "@radix-ui/react-tooltip": "^1.4.1",
-    "@tanstack/react-query": "^5.108.0",
+    "@tanstack/react-query": "^5.108.7",
     "@tanstack/react-query-devtools": "^5.108.4",
     "@testing-library/dom": "^10.4.2",
     "@vercel/analytics": "^2.0.1",
