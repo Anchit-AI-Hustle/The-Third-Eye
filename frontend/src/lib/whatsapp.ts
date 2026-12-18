@@ -1,5 +1,6 @@
 import { createHmac, randomInt, timingSafeEqual } from "crypto";
 import { getDb } from "@/lib/db";
+import { getWhatsAppBusinessConnection } from "@/lib/whatsappBusiness";
 
 // JARVIS on WhatsApp, through Meta's WhatsApp Cloud API. A user links their
 // number by sending a one-time code to JARVIS's number; after that their
@@ -29,7 +30,7 @@ export function whatsappConfigured(): boolean {
 
 /** Meta signs every webhook POST with the app secret; anything else is refused. */
 export function validSignature(rawBody: string, header: string | null): boolean {
-  const secret = process.env.WHATSAPP_APP_SECRET;
+  const secret = process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET;
   if (!secret || !header?.startsWith("sha256=")) return false;
   const expected = Buffer.from(createHmac("sha256", secret).update(rawBody).digest("hex"));
   const given = Buffer.from(header.slice(7));
@@ -59,10 +60,16 @@ function chunks(text: string): string[] {
   return out;
 }
 
-async function graphSend(payload: Record<string, unknown>): Promise<boolean> {
-  const res = await fetch(`${GRAPH}/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
+async function graphSend(
+  payload: Record<string, unknown>,
+  creds?: { phoneNumberId: string; token: string },
+): Promise<boolean> {
+  const phoneNumberId = creds?.phoneNumberId ?? process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const token = creds?.token ?? process.env.WHATSAPP_TOKEN;
+  if (!phoneNumberId || !token) return false;
+  const res = await fetch(`${GRAPH}/${phoneNumberId}/messages`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ messaging_product: "whatsapp", ...payload }),
   }).catch(() => null);
   if (!res?.ok) console.error("whatsapp send failed", res?.status, (await res?.text().catch(() => ""))?.slice(0, 300));
@@ -87,9 +94,13 @@ export async function fetchWhatsAppMedia(mediaId: string): Promise<{ blob: Blob;
   return blob.size > MAX_MEDIA_BYTES ? null : { blob, mimeType: (meta.mime_type ?? blob.type).split(";")[0] };
 }
 
-export async function sendWhatsAppText(to: string, text: string): Promise<boolean> {
+export async function sendWhatsAppText(
+  to: string,
+  text: string,
+  creds?: { phoneNumberId: string; token: string },
+): Promise<boolean> {
   let ok = true;
-  for (const body of chunks(toWhatsAppText(text))) ok = (await graphSend({ to, type: "text", text: { body, preview_url: true } })) && ok;
+  for (const body of chunks(toWhatsAppText(text))) ok = (await graphSend({ to, type: "text", text: { body, preview_url: true } }, creds)) && ok;
   return ok;
 }
 
@@ -100,20 +111,26 @@ export async function sendWhatsAppText(to: string, text: string): Promise<boolea
  * template with the text as its one body parameter.
  */
 export async function notifyWhatsApp(userId: string, text: string): Promise<boolean> {
-  if (!whatsappConfigured()) return false;
+  const biz = await getWhatsAppBusinessConnection(userId).catch(() => null);
+  const creds = biz ? { phoneNumberId: biz.phoneNumberId, token: biz.token } : undefined;
+  if (!creds && !whatsappConfigured()) return false;
   const db = getDb();
   if (!db) return false;
   const { data } = await db.from("whatsapp_links").select("phone, notify, last_inbound_at").eq("user_id", userId).maybeSingle();
   const link = data as Pick<WhatsAppLink, "phone" | "notify" | "last_inbound_at"> | null;
   if (!link?.phone || !link.notify) return false;
   const open = link.last_inbound_at && Date.now() - new Date(link.last_inbound_at).getTime() < DAY_MS;
-  if (open) return sendWhatsAppText(link.phone, text);
-  return sendWhatsAppTemplate(link.phone, text);
+  if (open) return sendWhatsAppText(link.phone, text, creds);
+  return sendWhatsAppTemplate(link.phone, text, creds);
 }
 
 /** An update to a number that may not have written in the last 24 hours: the approved template. */
-export async function sendWhatsAppTemplate(phone: string, text: string): Promise<boolean> {
-  if (!whatsappConfigured()) return false;
+export async function sendWhatsAppTemplate(
+  phone: string,
+  text: string,
+  creds?: { phoneNumberId: string; token: string },
+): Promise<boolean> {
+  if (!creds && !whatsappConfigured()) return false;
   return graphSend({
     to: phone,
     type: "template",
@@ -122,7 +139,7 @@ export async function sendWhatsAppTemplate(phone: string, text: string): Promise
       language: { code: process.env.WHATSAPP_TEMPLATE_LANG || "en" },
       components: [{ type: "body", parameters: [{ type: "text", text: toWhatsAppText(text).replace(/\s*\n+\s*/g, " · ").slice(0, 1000) }] }],
     },
-  });
+  }, creds);
 }
 
 /**

@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { originFromRequest } from "@/lib/googleToken";
 import { revokeGithubAccess, storeGithubToken } from "@/lib/github";
+import { resolveOAuthApp } from "@/lib/oauthApps";
 
 export const runtime = "nodejs";
 
@@ -12,12 +13,12 @@ export async function GET(req: Request) {
   const email = session?.user?.email;
   if (!email) return new NextResponse("Not authenticated", { status: 401 });
 
-  const clientId = process.env.GITHUB_CLIENT_ID;
-  if (!clientId) return new NextResponse("GitHub client not configured", { status: 501 });
+  const cfg = await resolveOAuthApp(email, "github");
+  if (!cfg) return NextResponse.redirect(`${originFromRequest(req)}/settings?tab=account&connect=github_not_configured`);
 
   const state = randomUUID();
   const params = new URLSearchParams({
-    client_id: clientId,
+    client_id: cfg.id,
     redirect_uri: `${originFromRequest(req)}/api/connect/github/callback`,
     scope: "read:user repo",
     state,

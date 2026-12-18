@@ -4,7 +4,7 @@ import { getCsrfToken } from "next-auth/react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Welcome, WELCOME_SEEN } from "@/components/onboarding/Welcome";
 import { LogoMark } from "@/components/layout/LogoMark";
-import { inInstalledApp } from "@/lib/installedApp";
+import { needsExternalSignIn } from "@/lib/installedApp";
 import { SceneBackdrop } from "@/components/hud/SceneBackdrop";
 import { HoloFrame } from "@/components/hud/HoloFrame";
 
@@ -39,9 +39,11 @@ function androidApp(): CapacitorApp | undefined {
 export function SignInClient({
   callbackUrl,
   initialError,
+  direct = false,
 }: {
   callbackUrl: string;
   initialError: string | null;
+  direct?: boolean;
 }) {
   const [csrfToken, setCsrfToken] = useState("");
   const [csrfError, setCsrfError] = useState(false);
@@ -52,11 +54,12 @@ export function SignInClient({
 
   const [welcome, setWelcome] = useState(false);
   useEffect(() => {
-    setStandalone(inInstalledApp() && !inWebClip(callbackUrl));
+    const isHandoffTarget = direct || callbackUrl.startsWith("/auth/handoff");
+    setStandalone(!isHandoffTarget && needsExternalSignIn() && !inWebClip(callbackUrl));
     let seen = false;
     try { seen = localStorage.getItem(WELCOME_SEEN) === "1"; } catch { /* treat as unseen */ }
     setWelcome(!seen);
-  }, [callbackUrl]);
+  }, [callbackUrl, direct]);
 
   async function confirmHandoff(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
