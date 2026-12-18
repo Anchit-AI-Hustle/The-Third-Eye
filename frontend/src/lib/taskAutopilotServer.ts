@@ -23,7 +23,7 @@ export async function claimTask(sb: Db, email: string, task: TaskRow): Promise<A
   return { id: task.id, title: task.title, description: task.description, due_date: task.due_date, priority: task.priority, retry: task.autopilot_status === "running" };
 }
 
-export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string }> {
+export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string; followUpFailures: string[] }> {
   const now = new Date().toISOString();
   const { status, report } = judgeRun({
     text: String(run.text ?? ""),
