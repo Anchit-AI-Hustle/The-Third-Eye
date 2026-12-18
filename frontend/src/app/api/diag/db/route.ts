@@ -1,50 +1,120 @@
+import { rootCertificates } from "node:tls";
+import { Client } from "pg";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { getDb } from "@/lib/db";
 
 export const runtime = "nodejs";
-// Reports what the deployed Worker can and cannot do with its database, for the
-// signed-in owner only. The password is never read or returned; host, port and
-// role are enough to tell a wrong pooler from a wrong project.
-//
-// Temporary: it exists to diagnose the 500s every /api/data/* entity answers
-// with in production, and comes out once the cause is fixed.
 export const dynamic = "force-dynamic";
+
+// Temporary: works out why the Worker cannot hold a connection to Postgres.
+//
+// Every /api/data/* entity answers 500 "Read failed" and the driver reports
+// "Connection terminated unexpectedly" with no SQLSTATE, both on a pooled client
+// and on a fresh one, so the socket is being closed from the far side. This tries
+// the same credentials four ways and reports what each one does. The password is
+// read from DATABASE_URL and never returned; only the connection shape and the
+// driver's error fields are.
+//
+// Removed once the cause is fixed.
+
+const SUPABASE_CA = `-----BEGIN CERTIFICATE-----
+MIIDxDCCAqygAwIBAgIUbLxMod62P2ktCiAkxnKJwtE9VPYwDQYJKoZIhvcNAQEL
+BQAwazELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5l
+dyBDYXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJh
+c2UgUm9vdCAyMDIxIENBMB4XDTIxMDQyODEwNTY1M1oXDTMxMDQyNjEwNTY1M1ow
+azELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5ldyBD
+YXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJhc2Ug
+Um9vdCAyMDIxIENBMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqQXW
+QyHOB+qR2GJobCq/CBmQ40G0oDmCC3mzVnn8sv4XNeWtE5XcEL0uVih7Jo4Dkx1Q
+DmGHBH1zDfgs2qXiLb6xpw/CKQPypZW1JssOTMIfQppNQ87K75Ya0p25Y3ePS2t2
+GtvHxNjUV6kjOZjEn2yWEcBdpOVCUYBVFBNMB4YBHkNRDa/+S4uywAoaTWnCJLUi
+cvTlHmMw6xSQQn1UfRQHk50DMCEJ7Cy1RxrZJrkXXRP3LqQL2ijJ6F4yMfh+Gyb4
+O4XajoVj/+R4GwywKYrrS8PrSNtwxr5StlQO8zIQUSMiq26wM8mgELFlS/32Uclt
+NaQ1xBRizkzpZct9DwIDAQABo2AwXjALBgNVHQ8EBAMCAQYwHQYDVR0OBBYEFKjX
+uXY32CztkhImng4yJNUtaUYsMB8GA1UdIwQYMBaAFKjXuXY32CztkhImng4yJNUt
+aUYsMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAB8spzNn+4VU
+tVxbdMaX+39Z50sc7uATmus16jmmHjhIHz+l/9GlJ5KqAMOx26mPZgfzG7oneL2b
+VW+WgYUkTT3XEPFWnTp2RJwQao8/tYPXWEJDc0WVQHrpmnWOFKU/d3MqBgBm5y+6
+jB81TU/RG2rVerPDWP+1MMcNNy0491CTL5XQZ7JfDJJ9CCmXSdtTl4uUQnSuv/Qx
+Cea13BX2ZgJc7Au30vihLhub52De4P/4gonKsNHYdbWjg7OWKwNv/zitGDVDB9Y2
+CMTyZKG3XEu5Ghl1LEnI3QmEKsqaCLv12BnVjbkSeZsMnevJPs1Ye6TjjJwdik5P
+o/bKiIz+Fq8=
+-----END CERTIFICATE-----`;
+
+type Attempt = {
+  variant: string;
+  host: string;
+  port: number;
+  ssl: string;
+  ok: boolean;
+  ms: number;
+  code?: string;
+  errno?: string;
+  syscall?: string;
+  message?: string;
+};
+
+async function tryConnect(variant: string, url: URL, ssl: object | false, label: string): Promise<Attempt> {
+  const started = Date.now();
+  const client = new Client({
+    host: url.hostname,
+    port: Number(url.port || 5432),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: url.pathname.slice(1) || "postgres",
+    ssl,
+    connectionTimeoutMillis: 6_000,
+    query_timeout: 8_000,
+    // One statement, then gone: nothing is pooled here.
+    application_name: "third-eye-diag",
+  } as never);
+  try {
+    await client.connect();
+    await client.query("select 1");
+    return { variant, host: url.hostname, port: Number(url.port || 5432), ssl: label, ok: true, ms: Date.now() - started };
+  } catch (e) {
+    const x = e as { code?: string; errno?: string; syscall?: string; message?: string };
+    return {
+      variant,
+      host: url.hostname,
+      port: Number(url.port || 5432),
+      ssl: label,
+      ok: false,
+      ms: Date.now() - started,
+      code: x.code ?? "",
+      errno: x.errno ?? "",
+      syscall: x.syscall ?? "",
+      message: String(x.message ?? e).slice(0, 220),
+    };
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
 
 export async function GET() {
   const email = (await getServerSession(authOptions))?.user?.email;
   if (!email) return Response.json({ error: "unauthenticated" }, { status: 401 });
 
-  const raw = process.env.DATABASE_URL ?? "";
-  let host = "", port = "", user = "", pooled = "";
-  try {
-    const u = new URL(raw);
-    host = u.hostname;
-    port = u.port;
-    user = u.username;
-    pooled = u.searchParams.get("pgbouncer") ?? "";
-  } catch {
-    host = raw ? "unparseable" : "unset";
-  }
+  const raw = process.env.DATABASE_URL;
+  if (!raw) return Response.json({ error: "DATABASE_URL is not set" }, { status: 501 });
+  const base = new URL(raw);
 
-  const db = getDb();
-  if (!db) return Response.json({ database: false, host, port, user }, { headers: { "Cache-Control": "no-store" } });
+  const verified = { ca: [...rootCertificates, SUPABASE_CA] };
+  const projectRef = base.username.split(".").pop() ?? "";
+  const direct = new URL(raw);
+  direct.hostname = `db.${projectRef}.supabase.co`;
+  direct.port = "5432";
+  const session = new URL(raw);
+  session.port = "5432";
 
-  const started = Date.now();
-  const { data, error } = await db.from("tasks").select("id").eq("user_id", email).limit(1);
+  const attempts: Attempt[] = [];
+  attempts.push(await tryConnect("transaction pooler 6543, verified TLS", base, verified, "verify-full"));
+  attempts.push(await tryConnect("transaction pooler 6543, TLS unverified", base, { rejectUnauthorized: false }, "no-verify"));
+  attempts.push(await tryConnect("session pooler 5432, verified TLS", session, verified, "verify-full"));
+  attempts.push(await tryConnect("direct db host 5432, verified TLS", direct, verified, "verify-full"));
+
   return Response.json(
-    {
-      database: true,
-      host,
-      port,
-      user,
-      pooled,
-      ms: Date.now() - started,
-      ok: !error,
-      rows: Array.isArray(data) ? data.length : null,
-      code: error?.code ?? null,
-      message: error ? String(error.message).slice(0, 200) : null,
-    },
+    { runtime: { userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "", node: process.version }, attempts },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
