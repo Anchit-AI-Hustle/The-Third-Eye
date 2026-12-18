@@ -46,7 +46,12 @@ export async function GET(req: NextRequest) {
     const claimed = await claimTask(sb, email, task);
     if (!claimed) { results.push({ id: task.id, status: "skipped" }); continue; }
     const { token, hash } = mintToken();
-    await sb.from("gateway_tokens").insert({ user_id: email, name: "autopilot (single run)", token_hash: hash, scopes: ["chat"] });
+    const { error: tokenError } = await sb.from("gateway_tokens").insert({ user_id: email, name: "autopilot (single run)", token_hash: hash, scopes: ["chat"] });
+    if (tokenError) {
+      results.push({ id: task.id, status: "error" });
+      console.error(`autopilot: no token for "${task.title}": ${tokenError.message}`);
+      continue;
+    }
     try {
       const { run, effects } = await runThroughChat(claimed, undefined, {
         url: `${origin}/api/chat`,
@@ -56,6 +61,11 @@ export async function GET(req: NextRequest) {
       });
       const { status, report } = await recordRun(sb, email, task, run, effects);
       results.push({ id: task.id, status: report.startsWith(NO_PROVIDER) ? "waiting" : status });
+    } catch (e) {
+      // One task failing must not take the batch with it: the rest still run, and
+      // the failure is reported in the response instead of ending the loop.
+      console.error(`autopilot: run for "${task.title}" failed: ${(e as Error).message}`);
+      results.push({ id: task.id, status: "error" });
     } finally {
       await sb.from("gateway_tokens").update({ revoked_at: new Date().toISOString() }).eq("token_hash", hash);
     }

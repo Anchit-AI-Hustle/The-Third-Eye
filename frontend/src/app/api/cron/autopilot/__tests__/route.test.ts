@@ -24,7 +24,7 @@ function from(table: string) {
 vi.mock("@/lib/db", () => ({ getDb: () => ({ from }) }));
 let llm = "ok";
 vi.mock("@/lib/llmCascade", () => ({ llmStatus: async () => ({ status: llm, providers: {} }) }));
-vi.mock("@/lib/whatsapp", () => ({ applySideEffects: vi.fn(async () => undefined) }));
+vi.mock("@/lib/whatsapp", () => ({ applySideEffects: vi.fn(async () => ({ applied: 0, failed: [] })) }));
 
 const sse = (events: [string, unknown][]) => events.map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}`).join("\n\n");
 const { GET } = await import("@/app/api/cron/autopilot/route");

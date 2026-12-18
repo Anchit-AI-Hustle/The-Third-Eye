@@ -147,45 +147,71 @@ export async function sendWhatsAppTemplate(
  * itself after a reply. On WhatsApp there is no browser, so the same side
  * effects are written here, as the same rows the app's hooks would write.
  */
+export type AppliedSideEffects = { applied: number; failed: string[] };
+
+/**
+ * Applies the assistant's writes for a chat transport that has no browser to do
+ * it. Every write's result is checked: a rejected insert or update is a failure
+ * the caller has to be able to report, not something to leave behind a "Done."
+ */
 export async function applySideEffects(
   userId: string,
   effects: Array<{ type: string; data?: Record<string, unknown> }>,
   sourceType: string | null = null,
-): Promise<void> {
+): Promise<AppliedSideEffects> {
   const db = getDb();
-  if (!db) return;
+  const out: AppliedSideEffects = { applied: 0, failed: [] };
+  if (!db) {
+    if (effects.length) out.failed.push(...effects.map((e) => e.type));
+    return out;
+  }
   const now = new Date().toISOString();
+  const run = async (label: string, op: () => PromiseLike<{ error: { message: string } | null }>) => {
+    try {
+      const { error } = await op();
+      if (error) {
+        console.error(`side effect ${label} failed: ${error.message}`);
+        out.failed.push(label);
+        return;
+      }
+      out.applied++;
+    } catch (e) {
+      console.error(`side effect ${label} threw: ${(e as Error).message}`);
+      out.failed.push(label);
+    }
+  };
   for (const { type, data: d = {} } of effects) {
     const id = typeof d.id === "string" ? d.id : null;
     if (type === "task_create" && d.title) {
-      await db.from("tasks").insert({
+      await run(`task "${d.title}"`, () => db.from("tasks").insert({
         id: crypto.randomUUID(), user_id: userId, title: d.title, priority: d.priority ?? "medium", status: "todo",
         assignee: d.assignee ?? null, agent: d.agent ?? null, due_date: d.due_date ?? null, description: d.description ?? null, created_at: now,
         source_type: sourceType,
-      });
+      }));
     } else if (type === "task_update" && id) {
-      await db.from("tasks").update((d.patch as Record<string, unknown>) ?? {}).eq("id", id).eq("user_id", userId);
+      await run(`task update ${id}`, () => db.from("tasks").update((d.patch as Record<string, unknown>) ?? {}).eq("id", id).eq("user_id", userId));
     } else if (type === "task_delete" && id) {
-      await db.from("tasks").delete().eq("id", id).eq("user_id", userId);
+      await run(`task delete ${id}`, () => db.from("tasks").delete().eq("id", id).eq("user_id", userId));
     } else if (type === "note_create" && d.title) {
-      await db.from("notes").insert({ id: crypto.randomUUID(), user_id: userId, title: d.title, content: d.content ?? "", pinned: false, created_at: now, updated_at: now });
+      await run(`note "${d.title}"`, () => db.from("notes").insert({ id: crypto.randomUUID(), user_id: userId, title: d.title, content: d.content ?? "", pinned: false, created_at: now, updated_at: now }));
     } else if (type === "note_delete" && id) {
-      await db.from("notes").delete().eq("id", id).eq("user_id", userId);
+      await run(`note delete ${id}`, () => db.from("notes").delete().eq("id", id).eq("user_id", userId));
     } else if (type === "goal_create" && d.title) {
-      await db.from("goals").insert({
+      await run(`goal "${d.title}"`, () => db.from("goals").insert({
         id: crypto.randomUUID(), user_id: userId, title: d.title, category: d.category ?? "Personal", target: d.target ?? 100,
         current: d.current ?? 0, unit: d.unit ?? "%", deadline: d.deadline ?? null, description: d.description ?? null, created_at: now,
-      });
+      }));
     } else if (type === "goal_delete" && id) {
-      await db.from("goals").delete().eq("id", id).eq("user_id", userId);
+      await run(`goal delete ${id}`, () => db.from("goals").delete().eq("id", id).eq("user_id", userId));
     } else if (type === "expense_create" && typeof d.amount === "number" && d.amount > 0) {
-      await db.from("expenses").insert({
+      await run(`expense ${d.amount}`, () => db.from("expenses").insert({
         id: crypto.randomUUID(), user_id: userId, amount: d.amount, category: d.category ?? "Other", note: d.note ?? null,
         gst_rate: typeof d.gst_rate === "number" && d.gst_rate > 0 ? d.gst_rate : null,
         spent_on: typeof d.spent_on === "string" ? d.spent_on : now.slice(0, 10), created_at: now,
-      });
+      }));
     }
   }
+  return out;
 }
 
 /** Links shown in a reply (Gmail drafts, apps JARVIS opened) become plain URLs on WhatsApp. */

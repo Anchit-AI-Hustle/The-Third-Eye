@@ -47,7 +47,26 @@ let _pool: Pool | null = null;
 function pool(): Pool | null {
   const url = process.env.DATABASE_URL;
   if (!url) return null;
-  if (!_pool) _pool = new Pool({ ...pgConnection(url), max: 3, idleTimeoutMillis: 10_000, types: { getTypeParser } });
+  if (!_pool) {
+    _pool = new Pool({
+      ...pgConnection(url),
+      max: 3,
+      idleTimeoutMillis: 10_000,
+      // A request must fail in seconds, not hang until the platform kills the
+      // invocation: 8s to get a connection from the pool (the pooler answers in
+      // milliseconds when healthy) and 20s for any single statement. Both are
+      // client-side, so nothing about the connection's startup parameters
+      // changes and a transaction pooler sees exactly what it saw before.
+      connectionTimeoutMillis: 8_000,
+      query_timeout: 20_000,
+      types: { getTypeParser },
+    });
+    // An idle client that the pooler or the database closed emits 'error' on the
+    // pool. With no listener that is an unhandled event and takes the process
+    // down; the pool discards the dead client either way, so the next query just
+    // gets a fresh connection.
+    _pool.on("error", (e) => console.error(`db: idle connection error: ${(e as Error).message}`));
+  }
   return _pool;
 }
 

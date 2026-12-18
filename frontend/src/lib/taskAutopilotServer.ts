@@ -23,7 +23,7 @@ export async function claimTask(sb: Db, email: string, task: TaskRow): Promise<A
   return { id: task.id, title: task.title, description: task.description, due_date: task.due_date, priority: task.priority, retry: task.autopilot_status === "running" };
 }
 
-export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string }> {
+export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string; followUpFailures: string[] }> {
   const now = new Date().toISOString();
   const { status, report } = judgeRun({
     text: String(run.text ?? ""),
@@ -33,13 +33,14 @@ export async function recordRun(sb: Db, email: string, task: TaskRow, run: Autop
     error: run.error,
   });
   // Follow-ups it creates are tagged so the autopilot does not work them in turn.
-  await applySideEffects(email, effects.filter((e) => !(e.type === "task_update" && e.data?.id === task.id) && !(e.type === "task_delete" && e.data?.id === task.id)), SOURCE);
+  const followUps = await applySideEffects(email, effects.filter((e) => !(e.type === "task_update" && e.data?.id === task.id) && !(e.type === "task_delete" && e.data?.id === task.id)), SOURCE);
   for (const f of effects.filter((e) => e.type === "file" && typeof e.data?.content === "string")) {
-    await sb.from("knowledge_docs").insert({
+    const { error } = await sb.from("knowledge_docs").insert({
       id: crypto.randomUUID(), user_id: email, title: String(f.data!.filename ?? task.title), content: String(f.data!.content),
       file_type: String(f.data!.mime ?? "text/plain"), file_size_bytes: String(f.data!.content).length, chunk_count: 1,
       processing_status: "ready", created_at: now,
     });
+    if (error) console.error(`autopilot: file for "${task.title}" was not saved: ${error.message}`);
   }
   const agent = agentName?.trim() ? agentName.trim().slice(0, 40) : "JARVIS";
   const label = status === "done" ? `Done by ${agent}` : status === "needs_you" ? `${agent} worked on it; needs you`
@@ -51,14 +52,21 @@ export async function recordRun(sb: Db, email: string, task: TaskRow, run: Autop
   };
   if (status === "done") { patch.status = "done"; patch.completed_at = now.slice(0, 10); }
   else if (status === "needs_you" && task.status === "todo") patch.status = "in_progress";
-  await sb.from("tasks").update(patch).eq("user_id", email).eq("id", task.id);
+  // The run's own outcome has to be stored, or the task keeps its claim until it
+  // goes stale and the work is done again. A refused update is an error here, not
+  // a silent success: the caller reports it instead of claiming the run landed.
+  const { error: recordError } = await sb.from("tasks").update(patch).eq("user_id", email).eq("id", task.id);
+  if (recordError) {
+    console.error(`autopilot: could not record the run for "${task.title}": ${recordError.message}`);
+    throw new Error(`Could not record the run for "${task.title}": ${recordError.message}`);
+  }
   void logActivity(email, "autopilot", `${label}: ${task.title}`, {
     detail: report.slice(0, 300),
     status: status === "done" ? "done" : status === "needs_you" ? "needs_you" : "failed",
   }).catch(() => {});
   // What it needs is asked in chat, where the answer lets it carry on.
   if (status === "needs_you") await askInChat(sb, email, `About your task **${task.title}** - I've done what I can; here's what I need from you:\n\n${String(run.text ?? "").trim() || report}`).catch(() => {});
-  return { status, report };
+  return { status, report, followUpFailures: followUps.failed };
 }
 
 export const MAX_ATTEMPTS = 3;
