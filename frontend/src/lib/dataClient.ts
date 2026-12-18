@@ -15,6 +15,12 @@ export interface ListResult<T> {
   rows: T[];
   /** The server couldn't be reached at all (as opposed to answering 401/501). */
   unreachable?: boolean;
+  /**
+   * The server answered, but not with rows: a failed query (5xx) rather than an
+   * empty account. `rows` is empty either way, so a caller that shows "nothing
+   * here" without checking this reports a broken read as a real answer.
+   */
+  failed?: boolean;
 }
 
 async function req(entity: string, init?: RequestInit): Promise<Response | null> {
@@ -37,9 +43,10 @@ function isLocalOnly(res: Response | null): boolean {
 export async function dataList<T>(entity: string): Promise<ListResult<T>> {
   const res = await req(entity, { method: "GET" });
   if (isLocalOnly(res)) return { remote: false, rows: [], unreachable: !res };
-  if (!res!.ok) return { remote: true, rows: [] }; // remote but errored — don't clobber with local
-  const json = await res!.json().catch(() => ({ rows: [] }));
-  return { remote: true, rows: (json.rows as T[]) ?? [] };
+  if (!res!.ok) return { remote: true, rows: [], failed: true }; // remote but errored — don't clobber with local
+  const json = await res!.json().catch(() => null);
+  if (!json || !Array.isArray(json.rows)) return { remote: true, rows: [], failed: true };
+  return { remote: true, rows: json.rows as T[] };
 }
 
 /** The server's rows, or null when they couldn't be read (offline, signed out, an error). */
@@ -50,10 +57,15 @@ export async function dataRead<T>(entity: string): Promise<T[] | null> {
   return Array.isArray(json?.rows) ? (json.rows as T[]) : null;
 }
 
-/** Insert one or many rows. Returns whether the server handled it. */
+/**
+ * Insert one or many rows. Returns whether the server stored them: a rejected
+ * write (a 5xx, a constraint, a column the database does not have) is a failure,
+ * not a save. This used to answer `!isLocalOnly(res)`, which counted a 500 as
+ * success and let a rejected task look created until the next reload.
+ */
 export async function dataInsert(entity: string, rows: unknown | unknown[]): Promise<boolean> {
   const res = await req(entity, { method: "POST", body: JSON.stringify(rows) });
-  return !isLocalOnly(res);
+  return res?.ok === true;
 }
 
 /** Insert and say whether it was stored: "local" means there is no database to store it in. */
@@ -63,12 +75,14 @@ export async function dataSave(entity: string, rows: unknown | unknown[]): Promi
   return res!.ok ? "saved" : "failed";
 }
 
+/** Change one row. True only when the server applied it. */
 export async function dataUpdate(entity: string, id: string, patch: Record<string, unknown>): Promise<boolean> {
   const res = await req(entity, { method: "PATCH", body: JSON.stringify({ id, patch }) });
-  return !isLocalOnly(res);
+  return res?.ok === true;
 }
 
+/** Delete one row. True only when the server deleted it. */
 export async function dataDelete(entity: string, id: string): Promise<boolean> {
   const res = await req(`${entity}?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-  return !isLocalOnly(res);
+  return res?.ok === true;
 }
