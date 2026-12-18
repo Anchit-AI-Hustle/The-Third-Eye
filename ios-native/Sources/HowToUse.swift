@@ -10,6 +10,7 @@ struct HowToUseView: View {
             Section("Assistant") {
                 Text("Ask questions, make plans, and create or update things in your account. Be specific about dates. Use the microphone to dictate; use Call for a hands-free conversation. Check the result in Tasks, Notes, or the relevant feature.")
                 Text("Try: ‘Plan my day around my 2pm appointment.’").foregroundStyle(Theme.secondary)
+                Text("If the microphone does not hear you, Settings > Voice says which part is missing: the microphone, Speech Recognition, a recognizer for this language, or the on-device model.").foregroundStyle(Theme.secondary)
             }
             Section("Tasks") {
                 Text("A task is something you intend to do. Add one in Tasks or ask the Assistant. Tap the circle when it is finished. Open a task to add details, priority, or a due date.")
