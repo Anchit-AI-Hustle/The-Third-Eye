@@ -178,20 +178,21 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
         stopApple()
         let audio = AVAudioSession.sharedInstance()
+        // Made before the do block: the tap and the recognition task below both
+        // need it, and self.request alone is optional there.
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+        request.taskHint = .dictation
+        // The server model is more accurate, above all for Indian English, but
+        // it needs a connection; the on-device model is the fallback.
+        request.requiresOnDeviceRecognition = onDevice
         do {
             // .measurement: no echo cancellation or gain control, which is what
             // dictation wants. Listening stops before a reply is spoken, so the
             // assistant cannot hear itself.
             try audio.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try audio.setActive(true, options: .notifyOthersOnDeactivation)
-
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.shouldReportPartialResults = true
-            request.addsPunctuation = true
-            request.taskHint = .dictation
-            // The server model is more accurate, above all for Indian English,
-            // but it needs a connection; the on-device model is the fallback.
-            request.requiresOnDeviceRecognition = onDevice
             self.request = request
 
             // A fresh engine each time: a stopped one can keep a stale input
@@ -282,13 +283,13 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             let next = try AVAudioRecorder(url: url, settings: settings)
             next.isMeteringEnabled = true
             guard next.record() else {
-                error = "Couldn't start the microphone."
+                self.error = "Couldn't start the microphone."
                 return false
             }
             recorder = next
             clipURL = url
         } catch {
-            error = "Couldn't start the microphone: \(error.localizedDescription)"
+            self.error = "Couldn't start the microphone: \(error.localizedDescription)"
             return false
         }
 
@@ -358,7 +359,7 @@ final class Voice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             let reply = try await API.upload("/api/transcribe", field: "audio", files: [("voice.m4a", "audio/mp4", data)])
             let heard = try JSONDecoder().decode(Heard.self, from: reply)
             if let failure = heard.error, (heard.text ?? "").isEmpty {
-                error = "The server couldn't transcribe that: \(failure)"
+                self.error = "The server couldn't transcribe that: \(failure)"
                 deliverTo?("")
                 return
             }
