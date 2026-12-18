@@ -44,6 +44,31 @@ function getTypeParser(oid: number, format?: "text" | "binary") {
 }
 
 let _pool: Pool | null = null;
+
+// Cloudflare Workers suspends an isolate between requests, and a TCP socket the
+// pool is holding does not survive that: the next query is handed a connection
+// whose far end is gone and pg answers "Connection terminated unexpectedly"
+// (seen in production on every /api/data/* read). So on Workers a client is used
+// once and closed, and a connection-level failure is retried on a fresh one
+// instead of being returned to the caller.
+const ON_WORKERS = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+
+const CONNECTION_ERROR = /connection terminated|connection error|socket hang up|econnreset|epipe|etimedout|enotfound|enetunreach|ehostunreach/i;
+
+function isConnectionError(e: unknown): boolean {
+  const x = e as { message?: string; code?: string };
+  if (["ECONNRESET", "EPIPE", "ETIMEDOUT", "08000", "08001", "08003", "08006", "57P01"].includes(x?.code ?? "")) return true;
+  return CONNECTION_ERROR.test(x?.message ?? "");
+}
+
+/** Drops the pool so the next query opens a fresh connection. */
+function resetPool() {
+  const p = _pool;
+  _pool = null;
+  // end() on a pool holding a dead socket is best-effort and must not throw.
+  void p?.end().catch(() => {});
+}
+
 function pool(): Pool | null {
   const url = process.env.DATABASE_URL;
   if (!url) return null;
@@ -51,7 +76,9 @@ function pool(): Pool | null {
     _pool = new Pool({
       ...pgConnection(url),
       max: 3,
-      idleTimeoutMillis: 10_000,
+      // On Workers an idle client cannot be trusted (see ON_WORKERS above).
+      maxUses: ON_WORKERS ? 1 : Infinity,
+      idleTimeoutMillis: ON_WORKERS ? 0 : 10_000,
       // A request must fail in seconds, not hang until the platform kills the
       // invocation: 8s to get a connection from the pool (the pooler answers in
       // milliseconds when healthy) and 20s for any single statement. Both are
@@ -251,7 +278,23 @@ class Query<D = any[]> implements PromiseLike<DbResult<D>> {
       if (this.bad) throw this.bad;
       return await this.exec(p);
     } catch (e) {
-      return { data: null, error: toError(e), count: null };
+      // A connection that died before the statement ran leaves the caller with
+      // nothing; one retry on a fresh connection turns that into an answer. A
+      // write that did land shows up as a duplicate key on the retry, which is
+      // the row this call was trying to create, so that counts as success.
+      if (!isConnectionError(e)) return { data: null, error: toError(e), count: null };
+      resetPool();
+      const fresh = pool();
+      if (!fresh) return { data: null, error: toError(e), count: null };
+      try {
+        return await this.exec(fresh);
+      } catch (retryError) {
+        const code = (retryError as { code?: string }).code;
+        if ((this.mode === "insert" || this.mode === "upsert") && code === "23505") {
+          return { data: null, error: null, count: null };
+        }
+        return { data: null, error: toError(retryError), count: null };
+      }
     }
   }
 
@@ -382,23 +425,37 @@ async function rpc(schema: string, fn: string, args: Row = {}): Promise<DbResult
   const p = pool();
   if (!p) return { data: null, error: { message: "DATABASE_URL is not set", code: "08001" }, count: null };
   try {
-    const name = `${ident(schema)}.${ident(fn)}`;
-    const shape = await shapeOf(p, schema, fn);
-    const params: unknown[] = [];
-    const named = Object.entries(args)
-      .filter(([, v]) => v !== undefined)
-      .map(([k, v]) => {
-        const t = shape.argTypes.get(k) ?? "";
-        params.push(encode(v, t === "json" || t === "jsonb" ? t : t.startsWith("vector") ? "vector" : undefined));
-        return `${ident(k)} => $${params.length}`;
-      })
-      .join(", ");
-    if (shape.set) return { data: (await p.query(`select * from ${name}(${named})`, params)).rows, error: null, count: null };
-    const r = await p.query(`select ${name}(${named}) as v`, params);
-    return { data: shape.isVoid ? null : r.rows[0].v, error: null, count: null };
+    return await callRpc(p, schema, fn, args);
   } catch (e) {
-    return { data: null, error: toError(e), count: null };
+    // Same stale-connection case as run(): one retry on a fresh connection.
+    // Every function here is STABLE or idempotent, so a retry is safe.
+    if (!isConnectionError(e)) return { data: null, error: toError(e), count: null };
+    resetPool();
+    const fresh = pool();
+    if (!fresh) return { data: null, error: toError(e), count: null };
+    try {
+      return await callRpc(fresh, schema, fn, args);
+    } catch (retryError) {
+      return { data: null, error: toError(retryError), count: null };
+    }
   }
+}
+
+async function callRpc(p: Pool, schema: string, fn: string, args: Row): Promise<DbResult> {
+  const name = `${ident(schema)}.${ident(fn)}`;
+  const shape = await shapeOf(p, schema, fn);
+  const params: unknown[] = [];
+  const named = Object.entries(args)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => {
+      const t = shape.argTypes.get(k) ?? "";
+      params.push(encode(v, t === "json" || t === "jsonb" ? t : t.startsWith("vector") ? "vector" : undefined));
+      return `${ident(k)} => $${params.length}`;
+    })
+    .join(", ");
+  if (shape.set) return { data: (await p.query(`select * from ${name}(${named})`, params)).rows, error: null, count: null };
+  const r = await p.query(`select ${name}(${named}) as v`, params);
+  return { data: shape.isVoid ? null : r.rows[0].v, error: null, count: null };
 }
 
 // `schema` mirrors supabase-js's .schema(): Kolab Studio's tables live in `kolab`.
