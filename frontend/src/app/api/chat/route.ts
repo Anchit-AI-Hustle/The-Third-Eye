@@ -53,6 +53,7 @@ import { anchorStatus, isAnchorOperator } from "@/lib/anchor";
 import { modelFor } from "@/lib/llmCascade";
 import { CHECKLIST_INSTRUCTION, CHECKLIST_TOOLS, Checklist, classifyResult, resumeNote } from "@/lib/checklist";
 import { sendWhatsAppText, whatsappConfigured } from "@/lib/whatsapp";
+import { getWhatsAppBusinessConnection } from "@/lib/whatsappBusiness";
 import { fileFeatureRequest } from "@/lib/featureRequests";
 import { refundCredits, spendCredits } from "@/lib/credits";
 import { applyEffects } from "@/lib/nativeClient";
@@ -846,17 +847,24 @@ async function runTool(
           if (d.length >= 7) cleanDigits = d.startsWith("+") ? d.slice(1) : d;
         }
 
-        // If WhatsApp Cloud API is configured, dispatch directly via Meta Graph API
-        if (whatsappConfigured() && cleanDigits && message) {
-          try {
-            const sent = await sendWhatsAppText(cleanDigits, message);
-            if (sent) {
-              return {
-                result: `WhatsApp message successfully sent directly to ${resolvedName ? `${resolvedName} (+${cleanDigits})` : `+${cleanDigits}`}: "${message}".`,
-              };
+        // If the user signed in with Meta WhatsApp Business OR the deployment
+        // has WhatsApp Cloud API configured, dispatch directly via Meta Graph API.
+        if (cleanDigits && message) {
+          const userBiz = await getWhatsAppBusinessConnection(ctx.email).catch(() => null);
+          const canSendDirect = Boolean(userBiz) || whatsappConfigured();
+          if (canSendDirect) {
+            try {
+              const sent = userBiz
+                ? await sendWhatsAppText(cleanDigits, message, { phoneNumberId: userBiz.phoneNumberId, token: userBiz.token })
+                : await sendWhatsAppText(cleanDigits, message);
+              if (sent) {
+                return {
+                  result: `WhatsApp message successfully sent directly to ${resolvedName ? `${resolvedName} (+${cleanDigits})` : `+${cleanDigits}`}: "${message}".`,
+                };
+              }
+            } catch (err) {
+              console.error("WhatsApp direct send failed, falling back to deep link:", err);
             }
-          } catch (err) {
-            console.error("WhatsApp direct send failed, falling back to deep link:", err);
           }
         }
 
