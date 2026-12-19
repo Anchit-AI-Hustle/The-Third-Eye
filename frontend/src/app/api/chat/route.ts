@@ -2441,6 +2441,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
   // Set when the user stops the reply or closes the tab: no further model
   // round or tool call starts after that.
   let cancelled = req.signal.aborted;
+  // Set once the Gemini tool loop has been attempted, so the fallback does not
+  // run it a second time in the same reply.
+  let geminiTried = false;
   req.signal.addEventListener("abort", () => { cancelled = true; });
   const declOf = new Map<string, any>(tools[0].functionDeclarations.map((d: any) => [d.name, d]));
   const stream = new ReadableStream({
@@ -2575,43 +2578,12 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         close();
       };
 
-      try {
-        // "Open X" and "email person@x …" must not depend on a model round-trip.
-        // When Gemini is down the fallback path is text-only and tells the user
-        // it cannot open or send anything.
-        if (instantRoutine) {
-          send("text", { text: instantRoutine.text });
-          await done({ stop_reason: "direct", model: "direct", memory: memoryStore, sideEffects: instantRoutine.sideEffects });
-          close();
-          return;
-        }
-        const direct = directTurn(message);
-        if (direct?.kind === "open") {
-          send("text", { text: direct.text });
-          await done({ stop_reason: "direct", model: "direct", memory: memoryStore, sideEffects: direct.sideEffects });
-          close();
-          return;
-        }
-        if (direct?.kind === "email") {
-          const summary = summarizeAction("communicate", direct.args);
-          send("text", { text: direct.text });
-          send("confirm", {
-            id: crypto.randomUUID(),
-            tool: "communicate",
-            args: direct.args,
-            summary,
-            clientAction: false,
-          });
-          await done({ stop_reason: "direct", model: "direct", memory: memoryStore, sideEffects: [] });
-          close();
-          return;
-        }
-
-        // No Gemini key → skip the tool-calling path and use the cascade below.
+      // The Gemini tool loop, callable twice: first when Gemini is the chosen
+      // primary, and again when the free tool-calling cascade is down. One
+      // provider failing must not turn the assistant from doing the work into
+      // describing it.
+      const runGeminiTools = async () => {
         if (!model) throw new Error("Gemini not configured - using fallback provider.");
-        if (!nativeGeminiFirst(attachments.some((a) => !isTextAttachment(a.mimeType)))) throw new Error(`Primary provider is ${cascadeOrder()[0]}, using it first.`);
-        const geminiBenched = await benchedReason("gemini");
-        if (geminiBenched) throw new Error(`Gemini skipped (${geminiBenched}) - using fallback provider.`);
         let loopGuard = 0;
         let currentContents = contents;
 
@@ -2694,6 +2666,47 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           await done({ stop_reason: "max_steps", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
         }
         close();
+      };
+
+      try {
+        // "Open X" and "email person@x …" must not depend on a model round-trip.
+        // When Gemini is down the fallback path is text-only and tells the user
+        // it cannot open or send anything.
+        if (instantRoutine) {
+          send("text", { text: instantRoutine.text });
+          await done({ stop_reason: "direct", model: "direct", memory: memoryStore, sideEffects: instantRoutine.sideEffects });
+          close();
+          return;
+        }
+        const direct = directTurn(message);
+        if (direct?.kind === "open") {
+          send("text", { text: direct.text });
+          await done({ stop_reason: "direct", model: "direct", memory: memoryStore, sideEffects: direct.sideEffects });
+          close();
+          return;
+        }
+        if (direct?.kind === "email") {
+          const summary = summarizeAction("communicate", direct.args);
+          send("text", { text: direct.text });
+          send("confirm", {
+            id: crypto.randomUUID(),
+            tool: "communicate",
+            args: direct.args,
+            summary,
+            clientAction: false,
+          });
+          await done({ stop_reason: "direct", model: "direct", memory: memoryStore, sideEffects: [] });
+          close();
+          return;
+        }
+
+        // No Gemini key → skip the tool-calling path and use the cascade below.
+        if (!model) throw new Error("Gemini not configured - using fallback provider.");
+        if (!nativeGeminiFirst(attachments.some((a) => !isTextAttachment(a.mimeType)))) throw new Error(`Primary provider is ${cascadeOrder()[0]}, using it first.`);
+        const geminiBenched = await benchedReason("gemini");
+        if (geminiBenched) throw new Error(`Gemini skipped (${geminiBenched}) - using fallback provider.`);
+        geminiTried = true;
+        await runGeminiTools();
       } catch (err) {
         if (cancelled) { close(); return; }
         const geminiStatus = Number(String(err).match(/\[(\d{3})/)?.[1] ?? 0);
@@ -2776,6 +2789,24 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           // Otherwise tier 2 is unavailable too; fall through to tier 3.
         }
         if (tier2Handled) return;
+
+        // The free tool-calling cascade is down - its keys are rate-limited or
+        // missing. Gemini speaks function calling too, so run its loop before
+        // dropping to a text-only answer: one provider failing must not turn
+        // the assistant from doing the work into describing it. Skipped when
+        // Gemini was already the path that just failed.
+        if (model && !geminiTried && Date.now() < deadline - 15_000) {
+          const geminiBenched2 = await benchedReason("gemini").catch(() => null);
+          if (!geminiBenched2) {
+            geminiTried = true;
+            try {
+              await runGeminiTools();
+              return;
+            } catch (geminiErr) {
+              console.error("chat: gemini tool fallback failed:", String(geminiErr).slice(0, 300));
+            }
+          }
+        }
 
         // This path has no tools at all, so an action the user asked for cannot
         // be carried out. Answering it in prose is exactly how "Task X created
