@@ -12,6 +12,20 @@ export const dynamic = "force-dynamic";
 // Also reports the git commit this deployment was built from, so a stalled
 // Vercel Git integration is detectable in one request instead of by eye.
 
+// A probe must never wait on the thing it is probing. Every call below is
+// bounded, so this endpoint always answers: a health check that hangs is worse
+// than none, because every page that reads it then shows the wrong state (the
+// AI Models page sat on "Checking…" for as long as the provider table took).
+const PROBE_TIMEOUT_MS = 2500;
+const SESSION_TIMEOUT_MS = 1500;
+
+function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([
+    work.catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+  ]);
+}
+
 export async function GET() {
   const env = process.env;
   const clean = (s?: string) => (s ?? "").replace(/[​‎‏﻿]/g, "").trim();
@@ -47,10 +61,12 @@ export async function GET() {
   const summary = { ok: llm_available, ai: llm_available, llm_available, commit, commit_short: commit.slice(0, 7), timestamp: new Date().toISOString() };
   // Which providers and services are set up, and how each is doing, is only
   // for signed-in people: to anyone else it is a map of what to attack.
-  const signedIn = !!(await getServerSession(authOptions).catch(() => null))?.user?.email;
+  const session = await within(getServerSession(authOptions), SESSION_TIMEOUT_MS);
+  const signedIn = !!session?.user?.email;
   const detail = signedIn ? {
     providers,
-    llm: await llmStatus().catch(() => null),
+    llm: await within(llmStatus(), PROBE_TIMEOUT_MS),
+    probe_timeout_ms: PROBE_TIMEOUT_MS,
     services,
     branch: clean(env.VERCEL_GIT_COMMIT_REF),
     deployment_id: clean(env.VERCEL_DEPLOYMENT_ID),
@@ -60,4 +76,9 @@ export async function GET() {
     status: 200,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
+}
+
+// A liveness check that cannot hang: it probes nothing.
+export async function HEAD() {
+  return new Response(null, { status: 200, headers: { "Cache-Control": "no-store" } });
 }
