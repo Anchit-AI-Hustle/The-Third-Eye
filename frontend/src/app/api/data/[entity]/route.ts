@@ -96,7 +96,11 @@ function fail(c: Extract<Ctx, { ok: false }>) {
 // Client rows must never set their own user_id — it's always the session email.
 function scrub(row: Record<string, unknown>, email: string) {
   const { user_id: _drop, ...rest } = row;
-  return { ...rest, user_id: email };
+  // `id` is NOT NULL with no database default on these tables, so an insert that
+  // does not bring one is rejected whole ("null value in column id"). The client
+  // usually sends one, but nothing should depend on that.
+  const id = typeof rest.id === "string" && rest.id ? rest.id : crypto.randomUUID();
+  return { ...rest, id, user_id: email };
 }
 
 export async function GET(req: NextRequest, props: { params: Promise<{ entity: string }> }) {
