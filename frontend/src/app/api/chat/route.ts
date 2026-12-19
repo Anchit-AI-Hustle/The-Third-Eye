@@ -2582,8 +2582,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
       // primary, and again when the free tool-calling cascade is down. One
       // provider failing must not turn the assistant from doing the work into
       // describing it.
-      const runGeminiTools = async () => {
-        if (!model) throw new Error("Gemini not configured - using fallback provider.");
+      const runGeminiTools = async (override?: ReturnType<NonNullable<typeof genAI>["getGenerativeModel"]>) => {
+        const gemini = override ?? model;
+        if (!gemini) throw new Error("Gemini not configured - using fallback provider.");
         let loopGuard = 0;
         let currentContents = contents;
 
@@ -2591,7 +2592,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         // Verified multi-step work needs room for plan, act, check and tick per step.
         while (loopGuard++ < (checklist.planned ? 30 : 8) && Date.now() < deadline && !cancelled) {
           // A hung call must not outlive the function: it times out into the fallback tiers.
-          const result = await model.generateContentStream({ contents: currentContents }, { timeout: Math.min(30_000, Math.max(5_000, deadline - Date.now())), signal: req.signal });
+          const result = await gemini.generateContentStream({ contents: currentContents }, { timeout: Math.min(30_000, Math.max(5_000, deadline - Date.now())), signal: req.signal });
 
           let fullText = "";
           const functionCalls: Array<{ name: string; args: any }> = [];
@@ -2795,12 +2796,19 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         // dropping to a text-only answer: one provider failing must not turn
         // the assistant from doing the work into describing it. Skipped when
         // Gemini was already the path that just failed.
-        if (model && !geminiTried && Date.now() < deadline - 15_000) {
-          const geminiBenched2 = await benchedReason("gemini").catch(() => null);
-          if (!geminiBenched2) {
+        if (!geminiTried && genAI && Date.now() < deadline - 15_000) {
+          // The configured Gemini model can be the rejected one while the lite
+          // model on the same key is serving fine - which is exactly the state
+          // production was in. Try whichever of the two is not benched.
+          const primaryBenched = await benchedReason("gemini").catch(() => null);
+          const liteBenched = primaryBenched ? await benchedReason("gemini-lite").catch(() => null) : null;
+          const geminiFallback = primaryBenched
+            ? (liteBenched ? null : genAI.getGenerativeModel({ model: process.env.GEMINI_LITE_MODEL?.trim() || "gemini-2.5-flash-lite", systemInstruction, tools, generationConfig }))
+            : model;
+          if (geminiFallback) {
             geminiTried = true;
             try {
-              await runGeminiTools();
+              await runGeminiTools(geminiFallback);
               return;
             } catch (geminiErr) {
               console.error("chat: gemini tool fallback failed:", String(geminiErr).slice(0, 300));
