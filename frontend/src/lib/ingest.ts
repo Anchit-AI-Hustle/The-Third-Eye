@@ -69,7 +69,7 @@ export async function scrapeGmailForUser(sb: Sb, email: string) {
   }
   if (tok.state === "error") {
     console.error(`gmail scan for ${email}: token refresh failed (${tok.reason})`);
-    return { error: `Google could not be reached to renew the connection (${tok.reason}) - nothing was scanned` };
+    return { error: `Google connection could not be renewed (${tok.reason}), so nothing was scanned - reconnect Google in Settings -> Connections` };
   }
   if (!(tok.scope ?? "").includes("gmail.readonly")) {
     return { skipped: "Google is connected without Gmail read access - reconnect and allow Gmail in Settings -> Connections" };
