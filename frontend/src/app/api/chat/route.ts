@@ -2826,6 +2826,12 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         // and assigned to Anchit" was said with no row behind it: refuse in the
         // server's own words instead of letting a model narrate the work.
         if (asksForRecordWrite(message)) {
+          // A tool may already have run and written something before the model
+          // connection died (the Gemini fallback gets one call in, then loses
+          // the next). Report that from its result instead of hiding it behind
+          // a refusal - the work happened, so the side effect has to reach the
+          // app.
+          if (toolsRun.length) { await endPartial(); return; }
           send("text", { text: NO_ACTION_REPLY });
           await done({ stop_reason: "no_action_tools", model: "none", memory: memoryStore, sideEffects: [] });
           close();
