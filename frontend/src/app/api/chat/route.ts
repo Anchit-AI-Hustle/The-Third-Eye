@@ -25,7 +25,7 @@ import { getGithubAccessToken, runGithub } from "@/lib/github";
 import { cascadeOrder, LlmCascadeError, nativeGeminiFirst, userFacingOutage } from "@/lib/llmCascade";
 import { RIDE_SERVICES, rideLinks, type RideService } from "@/lib/rides";
 import { getTool, STUDIO_TOOLS } from "@/lib/studioTools";
-import { benchedReason, noteFailure } from "@/lib/providerHealth";
+import { benchedReason, noteFailure, storedModel } from "@/lib/providerHealth";
 import { attachedText, attachmentsAsText, cleanAttachments, geminiParts, isTextAttachment } from "@/lib/attachments";
 import { runBusinessAgent } from "@/lib/businessAgents";
 import { geminiTools } from "@/lib/tools/schemas";
@@ -2802,8 +2802,13 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           // production was in. Try whichever of the two is not benched.
           const primaryBenched = await benchedReason("gemini").catch(() => null);
           const liteBenched = primaryBenched ? await benchedReason("gemini-lite").catch(() => null) : null;
+          // The lite model name moves: the health table keeps the one that last
+          // answered, because the hardcoded default is what got retired.
+          const liteModel = process.env.GEMINI_LITE_MODEL?.trim()
+            || (await storedModel("gemini-lite").catch(() => null))
+            || "gemini-2.5-flash-lite";
           const geminiFallback = primaryBenched
-            ? (liteBenched ? null : genAI.getGenerativeModel({ model: process.env.GEMINI_LITE_MODEL?.trim() || "gemini-2.5-flash-lite", systemInstruction, tools, generationConfig }))
+            ? (liteBenched ? null : genAI.getGenerativeModel({ model: liteModel, systemInstruction, tools, generationConfig }))
             : model;
           if (geminiFallback) {
             geminiTried = true;
