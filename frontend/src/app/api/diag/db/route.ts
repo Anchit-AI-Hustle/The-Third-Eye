@@ -42,7 +42,7 @@ export async function GET() {
       }
     }
     return Response.json(
-      { buildMarker: "app-pool-only-v1", envKeys: envKeys(), ms: Date.now() - started, result },
+      { buildMarker: "hyperdrive-v1", envKeys: envKeys(), ms: Date.now() - started, result },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (e) {

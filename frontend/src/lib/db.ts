@@ -1,6 +1,5 @@
 import { Pool, types, type PoolClient } from "pg";
 import { pgConnection } from "./pgConnection.mjs";
-import { WorkersTlsSocket } from "./pgWorkersSocket";
 
 // Server-only Postgres (Supabase) access behind the query-builder surface the app
 // was written against: `db.from(t).select(...).eq(...)` and `db.rpc(fn, args)`,
@@ -66,52 +65,76 @@ function isConnectionError(e: unknown): boolean {
 function resetPool() {
   const p = _pool;
   _pool = null;
+  _poolPromise = null;
   // end() on a pool holding a dead socket is best-effort and must not throw.
   void p?.end().catch(() => {});
 }
 
-function pool(): Pool | null {
-  const url = process.env.DATABASE_URL;
-  if (!url) return null;
+// On Workers the connection comes from the HYPERDRIVE binding, not from a raw
+// socket: Supabase's certificate is signed by Supabase's own CA, which Cloudflare
+// cannot validate and will not let us pin, so a TLS socket from the Worker dies
+// before the handshake. Hyperdrive terminates that TLS on Cloudflare's side and
+// hands the Worker a plaintext connection on a private host.
+//
+// The binding is only reachable through OpenNext's Cloudflare context, and that
+// package exists at build time but is not a dependency of this project, so it is
+// imported through a variable specifier the bundler and tsc will not resolve.
+async function bindingConnectionString(): Promise<string | null> {
+  if (!ON_WORKERS) return null;
+  try {
+    const specifier: string = "@opennextjs/cloudflare";
+    const mod = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ specifier)) as {
+      getCloudflareContext?: (opts?: unknown) => unknown;
+    };
+    const ctx = (await Promise.resolve(mod.getCloudflareContext?.({ async: true }))) as {
+      env?: { HYPERDRIVE?: { connectionString?: string } };
+    } | null;
+    const cs = ctx?.env?.HYPERDRIVE?.connectionString;
+    return cs || null;
+  } catch (e) {
+    console.error(`db: HYPERDRIVE binding unavailable: ${(e as Error).message}`);
+    return null;
+  }
+}
+
+const HYPERDRIVE_LOCAL = /^[^/]*\.hyperdrive\.local[:/]/i;
+
+let _poolPromise: Promise<Pool | null> | null = null;
+
+async function pool(): Promise<Pool | null> {
   if (!_pool) {
-    const conn = pgConnection(url) as Record<string, unknown>;
-    _pool = new Pool({
-      ...conn,
-      // On Workers, open the TLS connection directly instead of upgrading a
-      // plaintext one: the STARTTLS path is what fails there (see
-      // pgWorkersSocket.ts for the evidence).
-      ...(ON_WORKERS
-        ? {
-            // The stream opens an already-encrypted connection, so pg must not
-            // attempt TLS itself: on Workers its TLS path runs through
-            // node:tls/startTls and that is what fails here. `ssl: false` keeps
-            // pg on the plain path over a stream that is, in fact, encrypted.
-            stream: new WorkersTlsSocket(),
-            ssl: false,
-          }
-        : {}),
-      max: 3,
-      // On Workers an idle client cannot be trusted (see ON_WORKERS above).
-      maxUses: ON_WORKERS ? 1 : Infinity,
-      idleTimeoutMillis: ON_WORKERS ? 0 : 10_000,
-      // A request must fail in seconds, not hang until the platform kills the
-      // invocation: 8s to get a connection from the pool (the pooler answers in
-      // milliseconds when healthy) and 20s for any single statement. Both are
-      // client-side, so nothing about the connection's startup parameters
-      // changes and a transaction pooler sees exactly what it saw before.
-      connectionTimeoutMillis: 8_000,
-      query_timeout: 20_000,
-      types: { getTypeParser },
-      // `stream` and `sslnegotiation` exist in the runtime pg but are missing
-      // from its published types, hence the cast.
-    } as unknown as ConstructorParameters<typeof Pool>[0]);
-    // An idle client that the pooler or the database closed emits 'error' on the
-    // pool. With no listener that is an unhandled event and takes the process
-    // down; the pool discards the dead client either way, so the next query just
-    // gets a fresh connection.
-    _pool.on("error", (e) => console.error(`db: idle connection error: ${(e as Error).message}`));
+    if (!_poolPromise) _poolPromise = createPool();
+    return _poolPromise;
   }
   return _pool;
+}
+
+async function createPool(): Promise<Pool | null> {
+  const url = (await bindingConnectionString()) ?? process.env.DATABASE_URL;
+  if (!url) return null;
+  // The Hyperdrive host is local to the Worker and already plaintext; anything
+  // else is a real network connection and keeps the pinned-CA TLS config.
+  const conn = HYPERDRIVE_LOCAL.test(url.replace(/^postgres(ql)?:\/\/[^@]*@/, "")) ? { connectionString: url } : pgConnection(url);
+  const created = new Pool({
+    ...(conn as Record<string, unknown>),
+    max: 3,
+    // On Workers an idle client cannot be trusted (see ON_WORKERS above).
+    maxUses: ON_WORKERS ? 1 : Infinity,
+    idleTimeoutMillis: ON_WORKERS ? 0 : 10_000,
+    // A request must fail in seconds, not hang until the platform kills the
+    // invocation: 8s to get a connection from the pool and 20s for any single
+    // statement.
+    connectionTimeoutMillis: 8_000,
+    query_timeout: 20_000,
+    types: { getTypeParser },
+  } as unknown as ConstructorParameters<typeof Pool>[0]);
+  // An idle client that the pooler or the database closed emits 'error' on the
+  // pool. With no listener that is an unhandled event and takes the process
+  // down; the pool discards the dead client either way, so the next query just
+  // gets a fresh connection.
+  created.on("error", (e) => console.error(`db: idle connection error: ${(e as Error).message}`));
+  _pool = created;
+  return created;
 }
 
 // Column udt names per table, so values bound for json/jsonb/vector columns are
@@ -289,7 +312,7 @@ class Query<D = any[]> implements PromiseLike<DbResult<D>> {
   }
 
   private async run(): Promise<DbResult> {
-    const p = pool();
+    const p = await pool();
     if (!p) return { data: null, error: { message: "DATABASE_URL is not set", code: "08001" }, count: null };
     try {
       if (this.bad) throw this.bad;
@@ -301,7 +324,7 @@ class Query<D = any[]> implements PromiseLike<DbResult<D>> {
       // the row this call was trying to create, so that counts as success.
       if (!isConnectionError(e)) return { data: null, error: toError(e), count: null };
       resetPool();
-      const fresh = pool();
+      const fresh = await pool();
       if (!fresh) return { data: null, error: toError(e), count: null };
       try {
         return await this.exec(fresh);
@@ -439,7 +462,7 @@ function shapeOf(p: Pool, schema: string, fn: string) {
 }
 
 async function rpc(schema: string, fn: string, args: Row = {}): Promise<DbResult> {
-  const p = pool();
+  const p = await pool();
   if (!p) return { data: null, error: { message: "DATABASE_URL is not set", code: "08001" }, count: null };
   try {
     return await callRpc(p, schema, fn, args);
@@ -448,7 +471,7 @@ async function rpc(schema: string, fn: string, args: Row = {}): Promise<DbResult
     // Every function here is STABLE or idempotent, so a retry is safe.
     if (!isConnectionError(e)) return { data: null, error: toError(e), count: null };
     resetPool();
-    const fresh = pool();
+    const fresh = await pool();
     if (!fresh) return { data: null, error: toError(e), count: null };
     try {
       return await callRpc(fresh, schema, fn, args);
