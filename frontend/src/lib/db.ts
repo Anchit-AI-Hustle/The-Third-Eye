@@ -103,6 +103,7 @@ let _poolPromise: Promise<Pool | null> | null = null;
 
 async function pool(): Promise<Pool | null> {
   if (!_pool) {
+  if (ON_WORKERS) return createPool();
     if (!_poolPromise) _poolPromise = createPool();
     return _poolPromise;
   }
