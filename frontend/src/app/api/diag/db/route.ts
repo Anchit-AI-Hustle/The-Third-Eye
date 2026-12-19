@@ -99,8 +99,10 @@ async function tryConnect(variant: string, url: URL, ssl: object | false, label:
 async function rawSocket(host: string, port: number, starttls: boolean): Promise<Record<string, unknown>> {
   const started = Date.now();
   try {
-    const dynamicImport = new Function("m", "return import(m)") as (m: string) => Promise<Record<string, unknown>>;
-    const mod = await dynamicImport("cloudflare:sockets");
+    // A variable specifier keeps TypeScript and the bundler from resolving a
+    // module that only exists in the Workers runtime.
+    const specifier: string = "cloudflare:" + "sockets";
+    const mod = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ specifier)) as unknown as Record<string, unknown>;
     const connect = mod.connect as (addr: string, opts?: Record<string, unknown>) => {
       opened: Promise<unknown>;
       closed: Promise<unknown>;
@@ -165,6 +167,9 @@ export async function GET() {
   attempts.push(await tryConnect("transaction pooler 6543, TLS unverified", base, { rejectUnauthorized: false }, "no-verify"));
   attempts.push(await tryConnect("session pooler 5432, verified TLS", session, verified, "verify-full"));
   attempts.push(await tryConnect("direct db host 5432, verified TLS", direct, verified, "verify-full"));
+  // No TLS at all. A Postgres error here (rather than a dead socket) proves the
+  // connection carries bytes and that only the TLS path is broken.
+  attempts.push(await tryConnect("transaction pooler 6543, plaintext", base, false, "none"));
 
   return Response.json(
     {
