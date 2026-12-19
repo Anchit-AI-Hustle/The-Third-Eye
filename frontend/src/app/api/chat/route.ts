@@ -2803,30 +2803,35 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         else if (!genAI) fallbackWhy = "no gemini client";
         else if (Date.now() >= deadline - 15_000) fallbackWhy = "out of time";
         if (!geminiTried && genAI && Date.now() < deadline - 15_000) {
-          // The configured Gemini model can be the rejected one while the lite
-          // model on the same key is serving fine - which is exactly the state
-          // production was in. Try whichever of the two is not benched.
-          const primaryBenched = await benchedReason("gemini").catch(() => null);
-          const liteBenched = primaryBenched ? await benchedReason("gemini-lite").catch(() => null) : null;
-          // The lite model name moves: the health table keeps the one that last
-          // answered, because the hardcoded default is what got retired.
+          geminiTried = true;
+          // A provider row that is not benched can still name a retired model:
+          // the configured gemini-2.5-flash answers 404 "no longer available to
+          // new users" while gemini-lite on the same key serves. So try the
+          // model the health table says is answering first, then the configured
+          // one, and record what each says.
           const liteModel = process.env.GEMINI_LITE_MODEL?.trim()
             || (await storedModel("gemini-lite").catch(() => null))
             || "gemini-2.5-flash-lite";
-          const geminiFallback = primaryBenched
-            ? (liteBenched ? null : genAI.getGenerativeModel({ model: liteModel, systemInstruction, tools, generationConfig }))
-            : model;
-          if (!geminiFallback) fallbackWhy = `both benched: ${primaryBenched} / ${liteBenched}`;
-          if (geminiFallback) {
-            geminiTried = true;
+          const liteBenched = await benchedReason("gemini-lite").catch(() => null);
+          const primaryBenched = await benchedReason("gemini").catch(() => null);
+          const candidates: Array<{ provider: string; model: string; benched: string | null }> = [
+            { provider: "gemini-lite", model: liteModel, benched: liteBenched },
+            { provider: "gemini", model: MODEL, benched: primaryBenched },
+          ];
+          const tried: string[] = [];
+          for (const c of candidates) {
+            if (c.benched) { tried.push(`${c.provider}: benched`); continue; }
             try {
-              await runGeminiTools(geminiFallback);
+              await runGeminiTools(genAI.getGenerativeModel({ model: c.model, systemInstruction, tools, generationConfig }));
               return;
             } catch (geminiErr) {
-              fallbackWhy = `threw: ${String(geminiErr).slice(0, 300)}`;
-              console.error("chat: gemini tool fallback failed:", String(geminiErr).slice(0, 300));
+              const text = String(geminiErr);
+              tried.push(`${c.provider} ${c.model}: ${text.slice(0, 160)}`);
+              const status = Number(text.match(/\[(\d{3})/)?.[1] ?? 0);
+              if (status) await noteFailure(c.provider, c.model, status, text).catch(() => {});
             }
           }
+          fallbackWhy = tried.join(" | ");
         }
 
         // This path has no tools at all, so an action the user asked for cannot
