@@ -118,9 +118,9 @@ async function createPool(): Promise<Pool | null> {
   const created = new Pool({
     ...(conn as Record<string, unknown>),
     max: 3,
-    // On Workers an idle client cannot be trusted (see ON_WORKERS above).
-    maxUses: ON_WORKERS ? 1 : Infinity,
-    idleTimeoutMillis: ON_WORKERS ? 0 : 10_000,
+    // Hyperdrive keeps the connection alive locally, so a client can be reused.
+    maxUses: Infinity,
+    idleTimeoutMillis: 10_000,
     // A request must fail in seconds, not hang until the platform kills the
     // invocation: 8s to get a connection from the pool and 20s for any single
     // statement.
