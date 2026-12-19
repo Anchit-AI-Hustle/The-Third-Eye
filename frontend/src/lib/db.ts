@@ -1,5 +1,6 @@
 import { Pool, types, type PoolClient } from "pg";
 import { pgConnection } from "./pgConnection.mjs";
+import { WorkersTlsSocket } from "./pgWorkersSocket";
 
 // Server-only Postgres (Supabase) access behind the query-builder surface the app
 // was written against: `db.from(t).select(...).eq(...)` and `db.rpc(fn, args)`,
@@ -73,8 +74,15 @@ function pool(): Pool | null {
   const url = process.env.DATABASE_URL;
   if (!url) return null;
   if (!_pool) {
+    const conn = pgConnection(url) as Record<string, unknown>;
     _pool = new Pool({
-      ...pgConnection(url),
+      ...conn,
+      // On Workers, open the TLS connection directly instead of upgrading a
+      // plaintext one: the STARTTLS path is what fails there (see
+      // pgWorkersSocket.ts for the evidence).
+      ...(ON_WORKERS
+        ? { stream: new WorkersTlsSocket(), sslnegotiation: "direct", ssl: true }
+        : {}),
       max: 3,
       // On Workers an idle client cannot be trusted (see ON_WORKERS above).
       maxUses: ON_WORKERS ? 1 : Infinity,
