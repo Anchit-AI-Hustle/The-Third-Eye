@@ -201,6 +201,45 @@ async function tryAppPool(): Promise<Record<string, unknown>> {
   }
 }
 
+// A real query through the app's own pool with TLS off. This does not prove the
+// app is fixed - shipping plaintext to a database over the internet is not an
+// option - but it separates "TLS is the only broken thing" from "the pool, the
+// queries or the routes are broken too", which decides what the real fix has to
+// replace.
+async function tryPlaintextPool(url: URL): Promise<Record<string, unknown>> {
+  const started = Date.now();
+  const client = new Client({
+    host: url.hostname,
+    port: Number(url.port || 5432),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: url.pathname.slice(1) || "postgres",
+    ssl: false,
+    connectionTimeoutMillis: 8_000,
+    query_timeout: 10_000,
+    application_name: "third-eye-diag-plain",
+  } as never);
+  try {
+    await client.connect();
+    const r = await client.query("select count(*)::int as n from public.tasks");
+    return { ok: true, ms: Date.now() - started, tasks: r.rows[0]?.n ?? null };
+  } catch (e) {
+    const x = e as { message?: string; code?: string };
+    return { ok: false, ms: Date.now() - started, code: x.code ?? "", message: String(x.message ?? e).slice(0, 200) };
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+// Which configuration the Worker is given, by name only - never a value. If a
+// Supabase REST key is already present, the data layer can move to HTTPS without
+// anyone touching the dashboard.
+function envKeys(): string[] {
+  return Object.keys(process.env)
+    .filter((k) => /SUPABASE|DATABASE|POSTGRES|SERVICE|ANON|KEY|SECRET|CLOUDFLARE/i.test(k))
+    .sort();
+}
+
 export async function GET() {
   const email = (await getServerSession(authOptions))?.user?.email;
   if (!email) return Response.json({ error: "unauthenticated" }, { status: 401 });
@@ -242,7 +281,9 @@ export async function GET() {
 
   return Response.json(
     {
-      buildMarker: "direct-tls-v1",
+      buildMarker: "direct-tls-v2",
+      envKeys: envKeys(),
+      plaintextPool: await tryPlaintextPool(base),
       appPool: await tryAppPool(),
       secret,
       runtime: { userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "", node: process.version },
