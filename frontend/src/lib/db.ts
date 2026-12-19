@@ -81,7 +81,14 @@ function pool(): Pool | null {
       // plaintext one: the STARTTLS path is what fails there (see
       // pgWorkersSocket.ts for the evidence).
       ...(ON_WORKERS
-        ? { stream: new WorkersTlsSocket(), sslnegotiation: "direct", ssl: true }
+        ? {
+            // The stream opens an already-encrypted connection, so pg must not
+            // attempt TLS itself: on Workers its TLS path runs through
+            // node:tls/startTls and that is what fails here. `ssl: false` keeps
+            // pg on the plain path over a stream that is, in fact, encrypted.
+            stream: new WorkersTlsSocket(),
+            ssl: false,
+          }
         : {}),
       max: 3,
       // On Workers an idle client cannot be trusted (see ON_WORKERS above).

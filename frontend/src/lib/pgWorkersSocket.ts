@@ -59,7 +59,11 @@ export class WorkersTlsSocket extends EventEmitter {
       );
       await this.writer.ready;
       this.writable = true;
+      // pg attaches its 'data' listener synchronously from its own 'connect'
+      // handler, so the reader can start right after this emit. Nothing is lost:
+      // the server sends nothing until pg writes its startup packet.
       this.emit("connect");
+      void this.pump();
     } catch (e) {
       this.emit("error", e);
     }
