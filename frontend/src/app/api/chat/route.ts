@@ -2543,9 +2543,13 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         if (gap) send("text", { text: gap });
       };
       const failed = () => [...failures.keys()];
-      // True when the text claims an action that no tool result backs: the
-      // model wrote a sentence about work that never ran.
-      const unbacked = (text: string) => claimsRecordWrite(text) && writes.length === 0;
+      // True when the text claims an action that no tool result backs: the user
+      // asked for something to be made or changed, and the model described it as
+      // done while no write tool returned success. Gated on the request as well
+      // as the words so a reply that lists the user's own records ("1. Saved in
+      // the cloud") is not mistaken for a claim about the assistant's work.
+      const unbacked = (text: string) =>
+        writes.length === 0 && asksForRecordWrite(message) && claimsRecordWrite(text);
       // Tools already ran (a mail may be sent) and no model can finish the
       // reply: say what ran rather than start the task again elsewhere.
       const endPartial = async () => {

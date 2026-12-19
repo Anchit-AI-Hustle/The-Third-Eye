@@ -14,7 +14,7 @@ vi.mock("@/lib/llmCascade", () => ({
   cascadeOrder: () => ["groq"],
   nativeGeminiFirst: () => false,
   userFacingOutage: () => "No AI provider is available right now.",
-  modelFor: () => null,
+  modelFor: () => "gemini-2.5-flash",
   LlmCascadeError: class LlmCascadeError extends Error { attempts: unknown[] = []; },
 }));
 vi.mock("@/lib/serverIdentity", () => ({ identify: async () => ({ email: "+919999999999", source: "browser" }) }));
