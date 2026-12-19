@@ -66,10 +66,10 @@ falls back to `DATABASE_URL` everywhere else (local dev, CI, migrations).
 
 ## The destination
 
-This script is a bridge. The durable form is a committed `wrangler.jsonc` that
-carries the binding itself, with the build no longer generating it — so the deploy
-does not depend on a dashboard value that only one person knows. That change is
-worth making once the app is confirmed working, not during an outage.
+That change is made (see Committed config below): `frontend/wrangler.jsonc` carries
+the binding itself and the build no longer generates the file, so the deploy
+does not depend on a dashboard value that only one person knows.
+
 ## Committed config (2026-12-19)
 
 `frontend/wrangler.jsonc` is now the source of truth: name, main
