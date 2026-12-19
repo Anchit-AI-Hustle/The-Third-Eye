@@ -2444,9 +2444,6 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
   // Set once the Gemini tool loop has been attempted, so the fallback does not
   // run it a second time in the same reply.
   let geminiTried = false;
-  // Temporary: why the Gemini tool fallback did not produce a reply. Removed
-  // once the cause is known.
-  let fallbackWhy = "";
   req.signal.addEventListener("abort", () => { cancelled = true; });
   const declOf = new Map<string, any>(tools[0].functionDeclarations.map((d: any) => [d.name, d]));
   const stream = new ReadableStream({
@@ -2799,9 +2796,6 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         // dropping to a text-only answer: one provider failing must not turn
         // the assistant from doing the work into describing it. Skipped when
         // Gemini was already the path that just failed.
-        if (geminiTried) fallbackWhy = "gemini already tried";
-        else if (!genAI) fallbackWhy = "no gemini client";
-        else if (Date.now() >= deadline - 15_000) fallbackWhy = "out of time";
         if (!geminiTried && genAI && Date.now() < deadline - 15_000) {
           geminiTried = true;
           // A provider row that is not benched can still name a retired model:
@@ -2831,7 +2825,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
               if (status) await noteFailure(c.provider, c.model, status, text).catch(() => {});
             }
           }
-          fallbackWhy = tried.join(" | ");
+          if (tried.length) console.error("chat: gemini tool fallback exhausted:", tried.join(" | ").slice(0, 400));
         }
 
         // This path has no tools at all, so an action the user asked for cannot
@@ -2846,7 +2840,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           // app.
           if (toolsRun.length) { await endPartial(); return; }
           send("text", { text: NO_ACTION_REPLY });
-          await done({ stop_reason: "no_action_tools", model: "none", memory: memoryStore, sideEffects: [], debug_fallback: fallbackWhy });
+          await done({ stop_reason: "no_action_tools", model: "none", memory: memoryStore, sideEffects: [] });
           close();
           return;
         }
