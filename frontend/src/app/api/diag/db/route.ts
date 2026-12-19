@@ -18,8 +18,8 @@ function envKeys(): string[] {
     .sort();
 }
 
-const withTimeout = <T,>(p: Promise<T>, ms: number) =>
-  Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error("timeout " + ms + "ms")), ms))]);
+const timeout = (ms: number) =>
+  new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout " + ms + "ms")), ms));
 
 export async function GET() {
   try {
@@ -33,7 +33,8 @@ export async function GET() {
       result = { ok: false, message: "getDb() returned null: DATABASE_URL is not set" };
     } else {
       try {
-        const r = await withTimeout(db.from("tasks").select("*", { count: "exact" }).limit(1), 3_000);
+        const q = Promise.resolve(db.from("tasks").select("*", { count: "exact" }).limit(1));
+        const r = await Promise.race([q, timeout(3_000)]);
         result = { ok: !r.error, count: r.count, error: r.error ?? null };
       } catch (e) {
         const x = e as { message?: string; code?: string };
