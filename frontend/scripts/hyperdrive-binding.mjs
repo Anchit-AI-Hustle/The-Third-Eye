@@ -11,7 +11,12 @@
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 
 const CONFIG = "wrangler.jsonc";
-const BINDING = { binding: "HYPERDRIVE", id: "6490e75e936940aaae7a6c50184844ee" };
+// `remote: true` tells wrangler to use the real Hyperdrive configuration rather
+// than a local emulation. Without it, `opennextjs-cloudflare deploy` fails with
+// "When developing locally, you should use a local Postgres connection string",
+// because wrangler takes that path whenever the binding has no remote flag and no
+// local connection string.
+const BINDING = { binding: "HYPERDRIVE", id: "6490e75e936940aaae7a6c50184844ee", remote: true };
 
 function fail(message) {
   console.error(`hyperdrive-binding: ${message}`);
