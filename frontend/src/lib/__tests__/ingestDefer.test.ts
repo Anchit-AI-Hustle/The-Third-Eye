@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const marked: string[] = [];
 const extract = vi.fn();
 
-const tokenState = vi.fn(async () => ({ state: "ok", accessToken: "t", scope: "gmail.readonly" }) as Record<string, unknown>);
-vi.mock("@/lib/googleToken", () => ({ refreshGoogleToken: (...a: unknown[]) => tokenState(...a) }));
+const tokenState = vi.fn(async (_email?: string) => ({ state: "ok", accessToken: "t", scope: "gmail.readonly" }) as Record<string, unknown>);
+vi.mock("@/lib/googleToken", () => ({ refreshGoogleToken: (email: string) => tokenState(email) }));
 vi.mock("@/lib/extract", () => ({ extractEmailTasks: (...a: unknown[]) => extract(...a) }));
 vi.mock("@/lib/tasks", () => ({ saveExtractedTasks: async () => ({ inserted: 1, merged: 0 }) }));
 vi.mock("@/lib/activity", () => ({ logActivity: async () => {} }));
