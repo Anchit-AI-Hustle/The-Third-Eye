@@ -120,7 +120,11 @@ describe("an action is only reported when a tool returned it", () => {
 
     const r = await chat("create a task assigned to Anchit");
 
-    expect(r.text).toBe(NO_ACTION_REPLY);
+    // The refusal, followed by the route's own "Not completed" list naming the
+    // tool that failed - never the model's sentence.
+    expect(r.text).toContain(NO_ACTION_REPLY);
+    expect(r.text).toMatch(/Not completed/);
+    expect(r.text).not.toMatch(/Created the task/);
     expect(r.done.sideEffects ?? []).toHaveLength(0);
   });
 });
