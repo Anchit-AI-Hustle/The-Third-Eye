@@ -20,6 +20,18 @@ vi.mock("@google/generative-ai", () => ({
     }
   },
 }));
+// The free tool-calling cascade is down; nothing else about the provider layer
+// is faked, so the fallback under test is the real one in the route.
+vi.mock("@/lib/llmCascade", async (orig) => {
+  const real = await orig<typeof import("@/lib/llmCascade")>();
+  return {
+    ...real,
+    nativeGeminiFirst: () => false,
+    cascadeOrder: () => ["groq"],
+    toolCallCascade: async () => { throw new Error("groq 429"); },
+    geminiToolsToOpenAI: (d: unknown) => d,
+  };
+});
 vi.mock("@/lib/serverIdentity", () => ({ identify: async () => ({ email: "u@x.com", source: "browser" }) }));
 vi.mock("@/lib/agentGuard", () => ({ isAgentKilled: async () => false, logAgentAction: async () => {} }));
 vi.mock("@/lib/usage", () => ({ consume: async () => ({ allowed: true, tier: "premium", limit: 0, limits: { chatModel: "gemini" } }) }));
@@ -59,6 +71,7 @@ describe("Gemini as the tool fallback", () => {
   it("creates the task through Gemini when the free cascade is rate-limited", async () => {
     const r = await chat("create a task called Book the venue, assigned to Anchit");
 
+    expect(r.text).toBe("__show_me__");
     expect(geminiTurn).toBeGreaterThan(1);
     expect(r.events.some((e) => e.event === "tool" && e.data.name === "manage_tasks")).toBe(true);
     expect(r.text).toContain("Created the task");
