@@ -1,9 +1,9 @@
 # How this Worker is built and deployed
 
 The Worker `the-third-eye` is built by Cloudflare's Workers Builds from the GitHub
-repo `Anchit-AI-Hustle/The-Third-Eye`, branch `main`. **There is no committed
-`wrangler.jsonc`.** The build generates one, which matters when anything about
-the deploy has to change.
+repo `Anchit-AI-Hustle/The-Third-Eye`, branch `main`. The config it deploys
+with is committed at `frontend/wrangler.jsonc`: the Hyperdrive binding, the three
+cron triggers and the compatibility settings all live in the repo.
 
 ## Where the configuration comes from
 
@@ -70,3 +70,29 @@ This script is a bridge. The durable form is a committed `wrangler.jsonc` that
 carries the binding itself, with the build no longer generating it — so the deploy
 does not depend on a dashboard value that only one person knows. That change is
 worth making once the app is confirmed working, not during an outage.
+## Committed config (2026-12-19)
+
+`frontend/wrangler.jsonc` is now the source of truth: name, main
+`.open-next/worker.js`, compatibility date `2026-11-04`, the flags `nodejs_compat`
+and `global_fetch_strictly_public`, the `ASSETS` binding on `.open-next/assets`,
+the `HYPERDRIVE` binding (`6490e75e936940aaae7a6c50184844ee`, `remote: true`) and
+the three cron triggers. Every value was read back from the deployed Worker
+before it was written, so the file describes what production actually runs.
+
+Build command (dashboard: Worker > Settings > Builds) now runs without the
+`WJ` decode:
+
+```
+npm install --legacy-peer-deps && npm install --no-save --legacy-peer-deps @opennextjs/cloudflare@latest wrangler@latest && echo $OC | base64 -d > open-next.config.ts && echo $CW | base64 -d > cron-worker.mjs && npx opennextjs-cloudflare build && node scripts/hyperdrive-binding.mjs
+```
+
+Why: the binding used to be added after the build decoded a masked variable that
+only the account owner can read. If that variable or the build settings change,
+the binding disappears and the app cannot reach Postgres, with nothing in the
+repo to explain it. Now it sits in the repo next to the code that uses it.
+
+To undo: put `echo $WJ | base64 -d > wrangler.jsonc && ` back in the build
+command before the `echo $CW` step. The deploy command was never changed.
+
+Still generated from a masked variable: `open-next.config.ts` (from `OC`) and
+`cron-worker.mjs` (from `CW`). The binding is no longer one of them.
