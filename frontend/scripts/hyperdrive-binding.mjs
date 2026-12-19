@@ -10,7 +10,11 @@
 // lives in the repo, next to the code that uses it.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 
-const CONFIG = "wrangler.jsonc";
+// The build writes the config next to the project root, but the deploy step's
+// working directory is not guaranteed to be the same one, so look in the
+// plausible places rather than assuming.
+const CANDIDATES = ["wrangler.jsonc", "frontend/wrangler.jsonc", "../wrangler.jsonc"];
+const CONFIG = CANDIDATES.find((f) => existsSync(f));
 const BINDING = { binding: "HYPERDRIVE", id: "6490e75e936940aaae7a6c50184844ee" };
 
 function fail(message) {
@@ -18,7 +22,7 @@ function fail(message) {
   process.exit(1);
 }
 
-if (!existsSync(CONFIG)) fail(`${CONFIG} is not here; nothing to update`);
+if (!CONFIG) fail(`no wrangler config in ${process.cwd()} (looked for ${CANDIDATES.join(", ")})`);
 const raw = readFileSync(CONFIG, "utf8");
 
 // wrangler.jsonc is JSON with comments; strip them so it can be parsed, and keep
