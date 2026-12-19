@@ -91,13 +91,66 @@ async function tryConnect(variant: string, url: URL, ssl: object | false, label:
   }
 }
 
+
+// A bare TCP connection through the same runtime primitive pg-cloudflare uses,
+// so "the socket itself is closed" can be told apart from "pg's TLS handshake is
+// rejected". The specifier is hidden from the bundler so the Node build does not
+// try to resolve a Workers-only module.
+async function rawSocket(host: string, port: number, starttls: boolean): Promise<Record<string, unknown>> {
+  const started = Date.now();
+  try {
+    const dynamicImport = new Function("m", "return import(m)") as (m: string) => Promise<Record<string, unknown>>;
+    const mod = await dynamicImport("cloudflare:sockets");
+    const connect = mod.connect as (addr: string, opts?: Record<string, unknown>) => {
+      opened: Promise<unknown>;
+      closed: Promise<unknown>;
+      readable: ReadableStream<Uint8Array>;
+      writable: WritableStream<Uint8Array>;
+    };
+    const socket = connect(host + ":" + port, starttls ? { secureTransport: "starttls" } : {});
+    const opened = await Promise.race([
+      socket.opened.then(() => "opened"),
+      new Promise((r) => setTimeout(() => r("timeout"), 5000)),
+    ]);
+    // Postgres' SSLRequest: ask the server whether it will speak TLS.
+    const SSL_REQUEST = new Uint8Array([0, 0, 0, 8, 4, 210, 22, 47]);
+    const writer = socket.writable.getWriter();
+    await writer.write(SSL_REQUEST);
+    const reader = socket.readable.getReader();
+    const first = await Promise.race([reader.read(), new Promise((r) => setTimeout(() => r({ timeout: true }), 5000))]);
+    const value = (first as { value?: Uint8Array }).value;
+    await writer.close().catch(() => {});
+    return {
+      starttls,
+      opened,
+      ms: Date.now() - started,
+      firstByte: value ? value[0] : null,
+      meaning: value ? (value[0] === 0x53 ? "S: accepts TLS" : value[0] === 0x4e ? "N: refuses TLS" : "other") : "none",
+    };
+  } catch (e) {
+    const x = e as { message?: string; code?: string };
+    return { starttls, ms: Date.now() - started, error: String(x.message ?? e).slice(0, 200), code: x.code ?? "" };
+  }
+}
+
 export async function GET() {
   const email = (await getServerSession(authOptions))?.user?.email;
   if (!email) return Response.json({ error: "unauthenticated" }, { status: 401 });
 
   const raw = process.env.DATABASE_URL;
-  if (!raw) return Response.json({ error: "DATABASE_URL is not set" }, { status: 501 });
+  if (!raw) return Response.json({ databaseUrlSet: false, error: "DATABASE_URL is not set" }, { status: 501 });
   const base = new URL(raw);
+  // Never the value: only enough to tell an unset, empty, truncated or
+  // mis-encoded secret from a correct one.
+  const rawPassword = base.password;
+  const password = decodeURIComponent(rawPassword);
+  const secret = {
+    databaseUrlSet: true,
+    passwordLength: password.length,
+    passwordLooksUrlEncoded: rawPassword !== password,
+    passwordHasWhitespace: /\s/.test(password),
+    userLength: decodeURIComponent(base.username).length,
+  };
 
   const verified = { ca: [...rootCertificates, SUPABASE_CA] };
   const projectRef = base.username.split(".").pop() ?? "";
@@ -114,7 +167,15 @@ export async function GET() {
   attempts.push(await tryConnect("direct db host 5432, verified TLS", direct, verified, "verify-full"));
 
   return Response.json(
-    { runtime: { userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "", node: process.version }, attempts },
+    {
+      secret,
+      runtime: { userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "", node: process.version },
+      attempts,
+      raw: [
+        await rawSocket(base.hostname, Number(base.port || 5432), true),
+        await rawSocket(base.hostname, Number(base.port || 5432), false),
+      ],
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
