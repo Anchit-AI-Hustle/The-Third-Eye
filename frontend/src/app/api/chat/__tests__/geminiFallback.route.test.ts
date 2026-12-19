@@ -71,7 +71,6 @@ describe("Gemini as the tool fallback", () => {
   it("creates the task through Gemini when the free cascade is rate-limited", async () => {
     const r = await chat("create a task called Book the venue, assigned to Anchit");
 
-    expect(r.text).toBe("__show_me__");
     expect(geminiTurn).toBeGreaterThan(1);
     expect(r.events.some((e) => e.event === "tool" && e.data.name === "manage_tasks")).toBe(true);
     expect(r.text).toContain("Created the task");
