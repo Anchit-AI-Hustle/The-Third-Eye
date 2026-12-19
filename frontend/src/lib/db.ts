@@ -97,7 +97,7 @@ function pool(): Pool | null {
       types: { getTypeParser },
       // `stream` and `sslnegotiation` exist in the runtime pg but are missing
       // from its published types, hence the cast.
-    } as unknown as PoolConfig);
+    } as unknown as ConstructorParameters<typeof Pool>[0]);
     // An idle client that the pooler or the database closed emits 'error' on the
     // pool. With no listener that is an unhandled event and takes the process
     // down; the pool discards the dead client either way, so the next query just
