@@ -2,6 +2,8 @@ import { rootCertificates } from "node:tls";
 import { Client } from "pg";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { WorkersTlsSocket } from "@/lib/pgWorkersSocket";
+import { getDb } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -135,6 +137,70 @@ async function rawSocket(host: string, port: number, starttls: boolean): Promise
   }
 }
 
+// The path the app itself uses now: an already-encrypted Workers socket plus
+// `sslnegotiation: "direct"`, so no STARTTLS upgrade happens at all.
+async function tryDirectTls(variant: string, url: URL, ssl: object | true): Promise<Attempt> {
+  const started = Date.now();
+  const client = new Client({
+    host: url.hostname,
+    port: Number(url.port || 5432),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: url.pathname.slice(1) || "postgres",
+    stream: new WorkersTlsSocket(),
+    sslnegotiation: "direct",
+    ssl,
+    connectionTimeoutMillis: 8_000,
+    query_timeout: 10_000,
+    application_name: "third-eye-diag-direct",
+  } as never);
+  try {
+    await client.connect();
+    const r = await client.query("select current_user as u, version() as v");
+    return {
+      variant,
+      host: url.hostname,
+      port: Number(url.port || 5432),
+      ssl: "direct",
+      ok: true,
+      ms: Date.now() - started,
+      message: String(r.rows[0]?.u ?? ""),
+    };
+  } catch (e) {
+    const x = e as { code?: string; errno?: string; syscall?: string; message?: string };
+    return {
+      variant,
+      host: url.hostname,
+      port: Number(url.port || 5432),
+      ssl: "direct",
+      ok: false,
+      ms: Date.now() - started,
+      code: x.code ?? "",
+      errno: x.errno ?? "",
+      syscall: x.syscall ?? "",
+      message: String(x.message ?? e).slice(0, 220),
+    };
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+// What the application's own pool does on the build that is serving this
+// request. This is the answer that matters: if it works here, the data API
+// works for real users.
+async function tryAppPool(): Promise<Record<string, unknown>> {
+  const started = Date.now();
+  try {
+    const db = getDb();
+    if (!db) return { ok: false, ms: Date.now() - started, message: "getDb() returned null" };
+    const r = await db.from("tasks").select("*", { count: "exact" }).limit(1);
+    return { ok: !r.error, ms: Date.now() - started, count: r.count, error: r.error ?? null, sample: Array.isArray(r.data) ? r.data.length : null };
+  } catch (e) {
+    const x = e as { message?: string; code?: string };
+    return { ok: false, ms: Date.now() - started, code: x.code ?? "", message: String(x.message ?? e).slice(0, 220) };
+  }
+}
+
 export async function GET() {
   const email = (await getServerSession(authOptions))?.user?.email;
   if (!email) return Response.json({ error: "unauthenticated" }, { status: 401 });
@@ -171,8 +237,13 @@ export async function GET() {
   // connection carries bytes and that only the TLS path is broken.
   attempts.push(await tryConnect("transaction pooler 6543, plaintext", base, false, "none"));
 
+  attempts.push(await tryDirectTls("transaction pooler 6543, direct TLS (app path)", base, true));
+  attempts.push(await tryDirectTls("transaction pooler 6543, direct TLS + CA", base, verified));
+
   return Response.json(
     {
+      buildMarker: "direct-tls-v1",
+      appPool: await tryAppPool(),
       secret,
       runtime: { userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "", node: process.version },
       attempts,
