@@ -2444,6 +2444,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
   // Set once the Gemini tool loop has been attempted, so the fallback does not
   // run it a second time in the same reply.
   let geminiTried = false;
+  // Temporary: why the Gemini tool fallback did not produce a reply. Removed
+  // once the cause is known.
+  let fallbackWhy = "";
   req.signal.addEventListener("abort", () => { cancelled = true; });
   const declOf = new Map<string, any>(tools[0].functionDeclarations.map((d: any) => [d.name, d]));
   const stream = new ReadableStream({
@@ -2796,6 +2799,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         // dropping to a text-only answer: one provider failing must not turn
         // the assistant from doing the work into describing it. Skipped when
         // Gemini was already the path that just failed.
+        if (geminiTried) fallbackWhy = "gemini already tried";
+        else if (!genAI) fallbackWhy = "no gemini client";
+        else if (Date.now() >= deadline - 15_000) fallbackWhy = "out of time";
         if (!geminiTried && genAI && Date.now() < deadline - 15_000) {
           // The configured Gemini model can be the rejected one while the lite
           // model on the same key is serving fine - which is exactly the state
@@ -2810,12 +2816,14 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           const geminiFallback = primaryBenched
             ? (liteBenched ? null : genAI.getGenerativeModel({ model: liteModel, systemInstruction, tools, generationConfig }))
             : model;
+          if (!geminiFallback) fallbackWhy = `both benched: ${primaryBenched} / ${liteBenched}`;
           if (geminiFallback) {
             geminiTried = true;
             try {
               await runGeminiTools(geminiFallback);
               return;
             } catch (geminiErr) {
+              fallbackWhy = `threw: ${String(geminiErr).slice(0, 300)}`;
               console.error("chat: gemini tool fallback failed:", String(geminiErr).slice(0, 300));
             }
           }
@@ -2833,7 +2841,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           // app.
           if (toolsRun.length) { await endPartial(); return; }
           send("text", { text: NO_ACTION_REPLY });
-          await done({ stop_reason: "no_action_tools", model: "none", memory: memoryStore, sideEffects: [] });
+          await done({ stop_reason: "no_action_tools", model: "none", memory: memoryStore, sideEffects: [], debug_fallback: fallbackWhy });
           close();
           return;
         }
