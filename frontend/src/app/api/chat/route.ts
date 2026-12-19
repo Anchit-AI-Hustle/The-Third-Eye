@@ -52,6 +52,7 @@ import { gatherResearchRounds } from "@/lib/deepResearch";
 import { anchorStatus, isAnchorOperator } from "@/lib/anchor";
 import { modelFor } from "@/lib/llmCascade";
 import { CHECKLIST_INSTRUCTION, CHECKLIST_TOOLS, Checklist, classifyResult, resumeNote } from "@/lib/checklist";
+import { asksForRecordWrite, claimsRecordWrite, isWriteCall, NO_ACTION_CORRECTION, NO_ACTION_REPLY } from "@/lib/actionClaims";
 import { sendWhatsAppText, whatsappConfigured } from "@/lib/whatsapp";
 import { getWhatsAppBusinessConnection } from "@/lib/whatsappBusiness";
 import { fileFeatureRequest } from "@/lib/featureRequests";
@@ -2465,6 +2466,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
       // Real tools run so far this turn, on any tier.
       const toolsRun: string[] = [];
       const toolResults: { name: string; result: string }[] = [];
+      // Write tools that came back successful this turn. A reply may only say
+      // something was created, changed or sent when this is non-empty.
+      const writes: string[] = [];
 
       // Checklist calls are answered by the ledger, not runTool, and ordered
       // around the real tools in the same batch: plan/start first so the work is
@@ -2518,6 +2522,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             const key = typeof c.args?.action === "string" ? `${c.name} (${c.args.action})` : c.name;
             if (outcome === "failed") failures.set(key, out[i].result.slice(0, 200));
             else if (outcome === "ok") failures.delete(key);
+            if (outcome === "ok" && isWriteCall(c.name, c.args)) writes.push(c.name);
             checklist.record(outcome);
           }));
           if (p === 1 && checklist.planned) send("checklist", { steps: checklist.snapshot() });
@@ -2538,6 +2543,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         if (gap) send("text", { text: gap });
       };
       const failed = () => [...failures.keys()];
+      // True when the text claims an action that no tool result backs: the
+      // model wrote a sentence about work that never ran.
+      const unbacked = (text: string) => claimsRecordWrite(text) && writes.length === 0;
       // Tools already ran (a mail may be sent) and no model can finish the
       // reply: say what ran rather than start the task again elsewhere.
       const endPartial = async () => {
@@ -2552,7 +2560,8 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           patienceMs: 30_000,
         }).catch(() => null);
         if (written?.text.trim()) {
-          send("text", { text: `${written.text}${openGap() ?? ""}` });
+          const text = unbacked(written.text) ? NO_ACTION_REPLY : written.text;
+          send("text", { text: `${text}${openGap() ?? ""}` });
           await done({ stop_reason: "partial", model: written.provider, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
           close();
           return;
@@ -2665,6 +2674,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             continue;
           }
 
+          if (unbacked(fullText)) send("text", { text: NO_ACTION_CORRECTION });
           reportShortfall();
           await saveMemory(email, memory, memoryStore);
           await done({ stop_reason: "end_turn", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
@@ -2738,7 +2748,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             }
 
             if (!out.content?.trim()) throw new Error("empty tool fallback");
-            send("text", { text: out.content });
+            send("text", { text: unbacked(out.content) ? NO_ACTION_REPLY : out.content });
             reportShortfall();
             await saveMemory(email, memory, memoryStore);
             await done({ stop_reason: "fallback_tools", model: `${usedProvider}:${usedModel}`, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
@@ -2762,6 +2772,17 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           // Otherwise tier 2 is unavailable too; fall through to tier 3.
         }
         if (tier2Handled) return;
+
+        // This path has no tools at all, so an action the user asked for cannot
+        // be carried out. Answering it in prose is exactly how "Task X created
+        // and assigned to Anchit" was said with no row behind it: refuse in the
+        // server's own words instead of letting a model narrate the work.
+        if (asksForRecordWrite(message)) {
+          send("text", { text: NO_ACTION_REPLY });
+          await done({ stop_reason: "no_action_tools", model: "none", memory: memoryStore, sideEffects: [] });
+          close();
+          return;
+        }
 
         // Tier 3: the multi-provider cascade for a plain-text answer so the
         // assistant stays at least conversational. Tools are unavailable on
@@ -2803,7 +2824,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             maxTokens: 2500,
             patienceMs: 30_000,
           }));
-          send("text", { text: out.text });
+          send("text", { text: unbacked(out.text) ? NO_ACTION_REPLY : out.text });
           await saveMemory(email, memory, memoryStore);
           await done({ stop_reason: "fallback", model: out.provider, memory: memoryStore, sideEffects });
           if (email && out.text) void rememberExchange(email, message, out.text).catch(() => {});
