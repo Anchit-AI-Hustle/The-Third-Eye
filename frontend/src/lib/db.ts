@@ -32,39 +32,6 @@ function getTypeParser(oid: number, format?: "text" | "binary") {
     case 1082:
       return (v: string) => v;
     case 1114:
-import { pgConnection } from "./pgConnection.mjs";
-
-// Server-only Postgres (Supabase) access behind the query-builder surface the app
-// was written against: `db.from(t).select(...).eq(...)` and `db.rpc(fn, args)`,
-// resolving to `{ data, error, count }` and never throwing. The connection is
-// the table owner, so RLS policies do not apply here — every caller constrains
-// by user_id itself, exactly as it did with the service-role key.
-
-type Row = Record<string, unknown>;
-export type DbError = { message: string; code: string; details?: string; hint?: string };
-// Untyped rows, as the supabase-js client this replaces returned: lists are
-// any[], single rows and rpc values are any.
-export type DbResult<D = any> = { data: D | null; error: DbError | null; count: number | null };
-
-const IDENT = /^[a-z_][a-z0-9_]*$/;
-
-function ident(name: string): string {
-  const n = name.trim();
-  if (!IDENT.test(n)) throw Object.assign(new Error(`invalid identifier: ${name}`), { code: "42602" });
-  return `"${n}"`;
-}
-
-// Rows come back shaped as PostgREST returned them: numbers for numeric/bigint,
-// ISO strings for timestamps, plain "YYYY-MM-DD" for dates.
-const parseTimestamptz = types.getTypeParser(1184);
-function getTypeParser(oid: number, format?: "text" | "binary") {
-  switch (oid) {
-    case 20:
-    case 1700:
-      return (v: string) => Number(v);
-    case 1082:
-      return (v: string) => v;
-    case 1114:
       return (v: string) => v.replace(" ", "T");
     case 1184:
       return (v: string) => {
@@ -135,8 +102,6 @@ const HYPERDRIVE_LOCAL = /^[^/]*\.hyperdrive\.local[:/]/i;
 let _poolPromise: Promise<Pool | null> | null = null;
 
 async function pool(): Promise<Pool | null> {
-  // Workers cannot carry a pooled socket from one request to the next; Hyperdrive is what pools here.
-  if (ON_WORKERS) return createPool();
   if (!_pool) {
     if (!_poolPromise) _poolPromise = createPool();
     return _poolPromise;
@@ -351,9 +316,7 @@ class Query<D = any[]> implements PromiseLike<DbResult<D>> {
     if (!p) return { data: null, error: { message: "DATABASE_URL is not set", code: "08001" }, count: null };
     try {
       if (this.bad) throw this.bad;
-      const res = await this.exec(p);
-      if (ON_WORKERS) void p.end().catch(() => {});
-      return res;
+      return await this.exec(p);
     } catch (e) {
       // A connection that died before the statement ran leaves the caller with
       // nothing; one retry on a fresh connection turns that into an answer. A
