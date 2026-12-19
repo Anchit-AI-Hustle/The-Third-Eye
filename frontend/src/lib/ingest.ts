@@ -1,4 +1,4 @@
-import { getGoogleAccessToken } from "@/lib/googleToken";
+import { refreshGoogleToken } from "@/lib/googleToken";
 import { extractEmailTasks } from "@/lib/extract";
 import { saveExtractedTasks } from "@/lib/tasks";
 import { logActivity } from "@/lib/activity";
@@ -55,12 +55,30 @@ async function fetchMessage(access: string, id: string) {
 }
 
 export async function scrapeGmailForUser(sb: Sb, email: string) {
-  const tok = await getGoogleAccessToken(email);
-  if (!tok || !(tok.scope ?? "").includes("gmail.readonly")) return { skipped: "gmail not connected" };
+  // "gmail not connected" used to cover every case here, including a stored
+  // grant Google had stopped honouring - so the app told the user to do nothing
+  // while the scan silently did nothing either. The token layer already knows
+  // which of the two it is; report that, and say what fixes it.
+  const tok = await refreshGoogleToken(email);
+  if (tok.state === "none") {
+    return { skipped: "no Google account is connected - connect Google in Settings -> Connections to scan Gmail" };
+  }
+  if (tok.state === "expired") {
+    console.error(`gmail scan for ${email}: Google refused the stored grant (${tok.reason})`);
+    return { error: "Google access has expired or was revoked, so nothing was scanned - reconnect Google in Settings -> Connections" };
+  }
+  if (tok.state === "error") {
+    console.error(`gmail scan for ${email}: token refresh failed (${tok.reason})`);
+    return { error: `Google could not be reached to renew the connection (${tok.reason}) - nothing was scanned` };
+  }
+  if (!(tok.scope ?? "").includes("gmail.readonly")) {
+    return { skipped: "Google is connected without Gmail read access - reconnect and allow Gmail in Settings -> Connections" };
+  }
+  const access = tok.accessToken;
 
   const listRes = await fetch(
     `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${GMAIL_MAX_PER_USER}&q=${encodeURIComponent(GMAIL_QUERY)}`,
-    { headers: { Authorization: `Bearer ${tok.accessToken}` } },
+    { headers: { Authorization: `Bearer ${access}` } },
   );
   if (!listRes.ok) return { error: `list ${listRes.status}` };
   const list = (await listRes.json()) as { messages?: { id: string }[] };
@@ -70,7 +88,7 @@ export async function scrapeGmailForUser(sb: Sb, email: string) {
   for (const id of ids) {
     if (await alreadyProcessed(sb, email, "gmail", id)) continue;
     if (processed >= EXTRACTIONS_PER_RUN) { deferred = true; break; }
-    const msg = await fetchMessage(tok.accessToken, id);
+    const msg = await fetchMessage(access, id);
     if (msg) {
       const ex = await extractEmailTasks({
         email,
