@@ -60,7 +60,7 @@ describe("the scan says which Google state it is in", () => {
     tokenState.mockResolvedValue({ state: "error", reason: "Google could not be reached" });
     const { scrapeGmailForUser } = await import("@/lib/ingest");
     const out = await scrapeGmailForUser({} as never, "me@x.com");
-    expect(out).toEqual({ error: expect.stringMatching(/could not be reached to renew the connection/) });
+    expect(out).toEqual({ error: expect.stringMatching(/could not be renewed \(Google could not be reached\).*reconnect Google/) });
   });
 
   it("says when the stored grant cannot read Gmail", async () => {
