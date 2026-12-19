@@ -2803,7 +2803,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           const primaryBenched = await benchedReason("gemini").catch(() => null);
           const liteBenched = primaryBenched ? await benchedReason("gemini-lite").catch(() => null) : null;
           const geminiFallback = primaryBenched
-            ? (liteBenched ? null : genAI.getGenerativeModel({ model: modelFor("gemini-lite"), systemInstruction, tools, generationConfig }))
+            ? (liteBenched ? null : genAI.getGenerativeModel({ model: process.env.GEMINI_LITE_MODEL?.trim() || "gemini-2.5-flash-lite", systemInstruction, tools, generationConfig }))
             : model;
           if (geminiFallback) {
             geminiTried = true;
