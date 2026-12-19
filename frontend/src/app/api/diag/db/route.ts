@@ -99,7 +99,10 @@ async function tryConnect(variant: string, url: URL, ssl: object | false, label:
 async function rawSocket(host: string, port: number, starttls: boolean): Promise<Record<string, unknown>> {
   const started = Date.now();
   try {
-    const mod = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ "cloudflare:sockets")) as unknown as Record<string, unknown>;
+    // A variable specifier keeps TypeScript and the bundler from resolving a
+    // module that only exists in the Workers runtime.
+    const specifier: string = "cloudflare:" + "sockets";
+    const mod = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ specifier)) as unknown as Record<string, unknown>;
     const connect = mod.connect as (addr: string, opts?: Record<string, unknown>) => {
       opened: Promise<unknown>;
       closed: Promise<unknown>;
