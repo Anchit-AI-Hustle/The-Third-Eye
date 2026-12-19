@@ -8,6 +8,7 @@ import {
   LayoutGrid, List, AlertCircle, Check, Mail, MessageSquare, Mic, User,
   Briefcase, Heart, MonitorSmartphone, Bot, Loader2,
 } from "lucide-react";
+import { dataRead } from "@/lib/dataClient";
 import { cn } from "@/lib/utils";
 import { isOverdue, isDueSoon } from "@/lib/taskDates";
 import { TASK_STATUSES, taskStatusLabel } from "@/lib/taskStatus";
@@ -174,7 +175,12 @@ export function TasksClient() {
   }
 
   function openNew() { setEditTask(null); setShowModal(true); }
-  function openEdit(t: LocalTask) { setEditTask(t); setShowModal(true); }
+  function openEdit(t: LocalTask) {
+    setEditTask(t); setShowModal(true);
+    // The list read leaves out the two heavy read-only columns; the edit dialog
+    // shows them, so fetch the whole row for the task being edited.
+    dataRead<LocalTask>(`tasks?id=${encodeURIComponent(t.id)}`).then((rows) => { if (rows && rows[0]) setEditTask(rows[0]); });
+  }
 
   // Command palette "New task": opens the composer via a same-page event, or a
   // pending flag that survives navigation to /tasks.
