@@ -135,9 +135,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ entity: 
   const { data, error } = await (c.cfg.upsertOn ? t.upsert(scrubbed, { onConflict: c.cfg.upsertOn }) : t.insert(scrubbed)).select("*");
   if (error) {
     console.error(`data POST ${c.cfg.table}:`, error.message);
-    // Temporary: the message is what says why the write was refused. Removed once
-    // the cause is fixed.
-    return Response.json({ error: "Insert failed", detail: error.message, code: (error as { code?: string }).code ?? "" }, { status: 500 });
+    return Response.json({ error: "Insert failed" }, { status: 500 });
   }
   return Response.json({ rows: data ?? [] });
 }
