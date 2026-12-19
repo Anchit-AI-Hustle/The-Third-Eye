@@ -33,7 +33,7 @@ interface EntityCfg {
 }
 
 const ENTITIES: Record<string, EntityCfg> = {
-  tasks: { table: "tasks", order: [{ col: "created_at", asc: false }] },
+  tasks: { table: "tasks", order: [{ col: "created_at", asc: false }], listColumns: "id,title,description,status,priority,due_date,start_date,completed_at,created_at,updated_at,assignee,agent,workspace,autopilot_status,autopilot_at,source_type,source_link,source_detail,growth_pillar,rationale,tags,spoc,spoc_contact,date_given" },
   team_members: { table: "team_members" },
   notes: { table: "notes", order: [{ col: "pinned", asc: false }, { col: "updated_at", asc: false }] },
   goals: { table: "goals", order: [{ col: "created_at", asc: false }] },
