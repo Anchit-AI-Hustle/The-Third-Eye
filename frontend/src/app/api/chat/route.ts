@@ -2441,6 +2441,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
   // Set when the user stops the reply or closes the tab: no further model
   // round or tool call starts after that.
   let cancelled = req.signal.aborted;
+  // Set once the Gemini tool loop has been attempted, so the fallback does not
+  // run it a second time in the same reply.
+  let geminiTried = false;
   req.signal.addEventListener("abort", () => { cancelled = true; });
   const declOf = new Map<string, any>(tools[0].functionDeclarations.map((d: any) => [d.name, d]));
   const stream = new ReadableStream({
