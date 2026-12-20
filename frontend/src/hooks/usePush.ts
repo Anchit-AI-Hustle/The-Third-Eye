@@ -63,7 +63,10 @@ export function usePush() {
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
     (async () => {
       try {
-        if (!(await publicKey())) return setState("unsupported");
+        // The gate answers from the build-time value when there is one, so the
+        // prompt does not wait on a round trip; subscribe() still asks the
+        // server, which is what decides which key a subscription is made under.
+        if (!process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY && !(await publicKey())) return setState("unsupported");
         if (Notification.permission === "denied") return setState("blocked");
         if (Notification.permission === "granted") return await subscribe();
         // The OS prompt is a one-shot, so it isn't spent on load unless the

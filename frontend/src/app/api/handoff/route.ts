@@ -1,7 +1,7 @@
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
-import { sendPush } from "@/lib/push";
+import { sendPushDetailed } from "@/lib/push";
 
 export const runtime = "nodejs";
 
@@ -34,8 +34,11 @@ export async function POST(req: Request) {
     .insert({ user_id: user, action: b.action, url: b.url, native_url: b.nativeUrl ?? null, label, detail })
     .select("id").single();
   if (error) return Response.json({ queued: false });
-  const pushed = await sendPush(user, label || "From your laptop", detail || "Tap to open it on this phone.", "/assistant").catch(() => false);
-  return Response.json({ queued: true, id: data.id, pushed });
+  // The reason matters as much as the flag: "did not reach the phone" with no
+  // cause is the same silence that hid a dead push key for weeks.
+  const push = await sendPushDetailed(user, label || "From your laptop", detail || "Tap to open it on this phone.", "/assistant")
+    .catch((e: unknown) => ({ ok: false, reason: e instanceof Error ? e.message : String(e) }));
+  return Response.json({ queued: true, id: data.id, pushed: push.ok, pushReason: push.ok ? null : push.reason });
 }
 
 export async function GET() {
