@@ -15,12 +15,20 @@ function ensureConfigured(): boolean {
   return true;
 }
 
+// A push that reaches nobody says why. The reminders table used to record only
+// that nothing was delivered, which is indistinguishable from not trying.
+export type PushResult = { ok: boolean; reason: string | null };
+
 export async function sendPush(userId: string, title: string, body: string, url = "/assistant"): Promise<boolean> {
-  if (!ensureConfigured()) return false;
+  return (await sendPushDetailed(userId, title, body, url)).ok;
+}
+
+export async function sendPushDetailed(userId: string, title: string, body: string, url = "/assistant"): Promise<PushResult> {
+  if (!ensureConfigured()) return { ok: false, reason: "push is not configured on this deployment (no VAPID keys)" };
   const sb = getDb();
-  if (!sb) return false;
+  if (!sb) return { ok: false, reason: "push needs the database and it is not configured" };
   const { data } = await sb.from("push_subscriptions").select("*").eq("user_id", userId);
-  if (!data?.length) return false;
+  if (!data?.length) return { ok: false, reason: "this account has no push subscription" };
 
   const payload = JSON.stringify({ title, body, url });
   let anySent = false;
@@ -40,5 +48,7 @@ export async function sendPush(userId: string, title: string, body: string, url 
       }
     }),
   );
-  return anySent;
+  return anySent
+    ? { ok: true, reason: null }
+    : { ok: false, reason: "every push subscription refused the notification" };
 }

@@ -2,21 +2,23 @@ import type { Db } from "@/lib/db";
 import { decrypt } from "@/lib/crypto";
 import { refreshAccessTokenDetailed, gmailAddressFor, sendGmailDetailed } from "@/lib/google";
 import { isEmailIdentity } from "@/lib/serverIdentity";
-import { sendPush } from "@/lib/push";
+import { sendPushDetailed } from "@/lib/push";
 import { notifyWhatsApp } from "@/lib/whatsapp";
+import { backoffMinutes } from "@/lib/reminderNotice";
+
+// Re-exported so callers and tests have one place to look for the reminder rules.
+export { backoffMinutes, undeliveredNotice } from "@/lib/reminderNotice";
 
 // Cache one access token, one delivery address and, when there is no token, the
 // reason there is none - so a failed send can say why instead of just "failed".
 type Mailbox = { token: string | null; to: string | null; reason: string | null };
 export type MailboxCache = Map<string, Mailbox>;
 
-const RETRY_MS = 10 * 60_000;
+// A claim is a short lease, not a retry window: it only stops the cron and an
+// open tab from both sending the same reminder. The retry time on a failure is
+// set from the backoff below, which is where the row says what went wrong.
+const CLAIM_MS = 60_000;
 
-// THE USER ID IS NOT ALWAYS AN ADDRESS. It is whatever sign-in put in
-// session.user.email, and under phone sign-in that is an E.164 number — so
-// addressing mail To: it produced messages to "+919876543210" that Gmail
-// refused. The recipient here is always the user's own mailbox and we hold a
-// token for it, so when the id is not an email the mailbox is asked its name.
 export async function mailboxFor(sb: Db, cache: MailboxCache, userId: string): Promise<Mailbox> {
   const hit = cache.get(userId);
   if (hit) return hit;
@@ -77,7 +79,7 @@ export async function runReminders(sb: Db, userId?: string) {
     // only the run whose update still matched this fire_at sends it. Pushing
     // fire_at out (rather than a "sending" status) means a run that dies here
     // leaves it to be retried, not stuck.
-    const { data: claimed } = await sb.from("reminders").update({ fire_at: new Date(Date.now() + RETRY_MS).toISOString() })
+    const { data: claimed } = await sb.from("reminders").update({ fire_at: new Date(Date.now() + CLAIM_MS).toISOString() })
       .eq("id", r.id).eq("status", "pending").eq("fire_at", r.fire_at).select("id");
     if (!claimed?.length) continue;
 
@@ -87,25 +89,40 @@ export async function runReminders(sb: Db, userId?: string) {
     const { token, to, reason } = await mailboxFor(sb, cache, r.user_id);
     const sent = token && to ? await sendGmailDetailed(token, to, subject, html) : { ok: false, reason: null };
     const emailed = sent.ok;
-    const pushed = await sendPush(r.user_id, r.title, r.body ?? "Reminder", "/assistant");
+    const push = await sendPushDetailed(r.user_id, r.title, r.body ?? "Reminder", "/assistant");
+    const pushed = push.ok;
     const whatsapped = await notifyWhatsApp(r.user_id, `⏰ Reminder: ${r.title}${r.body ? `\n${r.body}` : ""}`);
 
+    const emailFailure = sent.reason ?? reason ?? "no Google token to send with";
+    // Both dead channels, in one line, so the row explains the reminder rather
+    // than only the email half of it.
+    const failure = pushed ? emailFailure : `${emailFailure}; push: ${push.reason}`;
     if (token && to) {
-      await logNotification(sb, r.user_id, "reminder", r.id, "email", emailed ? "sent" : "failed", emailed ? null : (sent.reason ?? reason));
+      await logNotification(sb, r.user_id, "reminder", r.id, "email", emailed ? "sent" : "failed", emailed ? null : emailFailure);
     } else {
-      await logNotification(sb, r.user_id, "reminder", r.id, "email", "failed", reason ?? "no Google token to send with");
+      await logNotification(sb, r.user_id, "reminder", r.id, "email", "failed", emailFailure);
     }
     if (pushed) await logNotification(sb, r.user_id, "reminder", r.id, "push", "sent");
+    else await logNotification(sb, r.user_id, "reminder", r.id, "push", "failed", push.reason);
     if (whatsapped) await logNotification(sb, r.user_id, "reminder", r.id, "whatsapp", "sent");
 
-    // Only advance the reminder once it actually reached the user through some
-    // channel; otherwise the claim's later fire_at is the retry.
-    if (!(emailed || pushed || whatsapped)) continue;
+    // Nothing reached them. The reminder stays pending - it must still fire once
+    // a channel works again - but the row now carries the attempt count and the
+    // reason, and the next try backs off instead of re-arming in ten minutes.
+    if (!(emailed || pushed || whatsapped)) {
+      const attempts = (Number(r.attempts) || 0) + 1;
+      await sb.from("reminders").update({
+        attempts,
+        last_error: failure,
+        fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString(),
+      }).eq("id", r.id);
+      continue;
+    }
     const next = nextOccurrence(r.fire_at, r.recurrence, now);
     if (next) {
-      await sb.from("reminders").update({ fire_at: next }).eq("id", r.id);
+      await sb.from("reminders").update({ fire_at: next, attempts: 0, last_error: null }).eq("id", r.id);
     } else {
-      await sb.from("reminders").update({ status: "sent", sent_at: now }).eq("id", r.id);
+      await sb.from("reminders").update({ status: "sent", sent_at: now, attempts: 0, last_error: null }).eq("id", r.id);
     }
     fired++;
   }
