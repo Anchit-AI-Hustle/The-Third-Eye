@@ -69,8 +69,8 @@ async function runDigest(sb: Db) {
 
     const html = digestHtml(tasks ?? [], goals ?? [], today);
     const { token, to, reason } = await mailboxFor(sb, cache, email);
-    const sent = token && to ? await sendGmailDetailed(token, to, `🗓️ Your JARVIS daily briefing - ${today}`, html) : { ok: false, reason: null };
-    const ok = sent.ok;
+    const delivery = token && to ? await sendGmailDetailed(token, to, `🗓️ Your JARVIS daily briefing - ${today}`, html) : { ok: false, reason: null };
+    const ok = delivery.ok;
     // The push is what actually reaches them, so lead with the recommendation
     // rather than a count they'd have to open the app to act on.
     const lead = leadRecommendation(tasks ?? [], goals ?? [], today);
@@ -82,7 +82,7 @@ async function runDigest(sb: Db) {
     );
     const top = (tasks ?? []).slice(0, 5).map((t) => `• ${t.title}${t.due_date ? ` (due ${t.due_date})` : ""}`).join("\n");
     const whatsapped = await notifyWhatsApp(email, `🗓️ Daily briefing - ${today}\n${lead ? `${lead.text}\n` : ""}${top || "No open tasks - clear runway."}`);
-    await logNotification(sb, email, "daily_digest", today, "email", ok ? "sent" : "failed", ok ? null : (sent.reason ?? reason ?? "no Google token to send with"));
+    await logNotification(sb, email, "daily_digest", today, "email", ok ? "sent" : "failed", ok ? null : (delivery.reason ?? reason ?? "no Google token to send with"));
     if (whatsapped) await logNotification(sb, email, "daily_digest", today, "whatsapp", "sent");
     if (ok || whatsapped) sent++;
   }
