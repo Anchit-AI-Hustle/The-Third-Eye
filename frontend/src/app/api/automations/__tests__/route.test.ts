@@ -98,9 +98,24 @@ describe("what it returns", () => {
         fireAt: "2026-09-01T08:00:00.000Z",
         recurrence: "daily",
         status: "pending",
-        lastRun: { channel: "email", status: "sent", at: "2026-08-31T08:00:00.000Z" },
+        lastRun: { channel: "email", status: "sent", detail: null, at: "2026-08-31T08:00:00.000Z" },
+        lastError: null,
+        attempts: 0,
       },
     ]);
+  });
+
+  it("passes on why the last attempt reached nobody", async () => {
+    reminders = [
+      { id: "r3", title: "Call the bank", body: "Reminder", fire_at: "2026-09-01T08:00:00.000Z", recurrence: null, status: "pending", attempts: 2, last_error: "the stored Google token could not be decrypted with this deployment's key - this account has to reconnect Google" },
+    ];
+    logs = [
+      { ref_id: "r3", channel: "email", status: "failed", detail: "the stored Google token could not be decrypted with this deployment's key - this account has to reconnect Google", created_at: "2026-09-01T08:00:00.000Z" },
+    ];
+    const { body } = await get();
+    expect(body.automations[0].attempts).toBe(2);
+    expect(String(body.automations[0].lastError)).toMatch(/reconnect Google/);
+    expect(String(body.automations[0].lastRun.detail)).toMatch(/reconnect Google/);
   });
 
   it("reports no last run when nothing has fired yet", async () => {

@@ -34,7 +34,12 @@ vi.mock("@/lib/google", () => ({
 vi.mock("@/lib/serverIdentity", () => ({ isEmailIdentity: () => true }));
 let pushOk = true;
 const pushes: string[] = [];
-vi.mock("@/lib/push", () => ({ sendPush: async (_u: string, title: string) => { pushes.push(title); return pushOk; } }));
+vi.mock("@/lib/push", () => ({
+  sendPushDetailed: async (_u: string, title: string) => {
+    pushes.push(title);
+    return pushOk ? { ok: true, reason: null } : { ok: false, reason: "this account has no push subscription" };
+  },
+}));
 vi.mock("@/lib/whatsapp", () => ({ notifyWhatsApp: async () => false }));
 
 const sb = {
@@ -84,8 +89,52 @@ describe("runReminders", () => {
     expect(new Date(rows[0].fire_at as string).getTime()).toBeGreaterThan(Date.now());
     // The email row is written even though nothing could be sent, and it says
     // why: a token that cannot be decrypted is the person's cue to reconnect.
-    expect(logged).toHaveLength(1);
-    expect(logged[0]).toMatchObject({ kind: "reminder", channel: "email", status: "failed" });
-    expect(String(logged[0].detail)).toMatch(/Google account is connected|reconnect Google/);
+    const emails = logged.filter((l) => l.channel === "email");
+    expect(emails).toHaveLength(1);
+    expect(emails[0]).toMatchObject({ kind: "reminder", status: "failed" });
+    expect(String(emails[0].detail)).toMatch(/Google account is connected|reconnect Google/);
+    // Push is the other channel that could have reached them, so its refusal is
+    // on the row too rather than being invisible.
+    const pushesLogged = logged.filter((l) => l.channel === "push");
+    expect(pushesLogged[0]).toMatchObject({ status: "failed" });
+    expect(String(rows[0].last_error)).toMatch(/push: this account has no push subscription/);
+    // The row carries the attempt and the reason, and retries in a minute
+    // rather than sliding forward in silence.
+    expect(rows[0].attempts).toBe(1);
+    expect(String(rows[0].last_error)).toMatch(/Google/);
+    expect(new Date(rows[0].fire_at as string).getTime() - Date.now()).toBeLessThan(3 * 60_000);
+  });
+
+  it("backs off further on each failed attempt, and clears on delivery", async () => {
+    pushOk = false;
+    const { runReminders } = await import("@/lib/reminders");
+    await runReminders(sb, "me@x.com");
+    expect(rows[0].attempts).toBe(1);
+    rows[0].fire_at = new Date(Date.now() - 1000).toISOString();
+    await runReminders(sb, "me@x.com");
+    expect(rows[0].attempts).toBe(2);
+    expect(new Date(rows[0].fire_at as string).getTime() - Date.now()).toBeGreaterThan(4 * 60_000);
+    // Once something gets through, the reminder advances and the failure state goes.
+    pushOk = true;
+    rows[0].fire_at = new Date(Date.now() - 1000).toISOString();
+    await runReminders(sb, "me@x.com");
+    expect(rows[0].status).toBe("sent");
+    expect(rows[0].attempts).toBe(0);
+    expect(rows[0].last_error).toBeNull();
+  });
+});
+
+describe("what the app says about a reminder it could not deliver", () => {
+  it("names the reconnect when the grant is the problem", async () => {
+    const { undeliveredNotice } = await import("@/lib/reminderNotice");
+    expect(undeliveredNotice("the stored Google token could not be decrypted with this deployment's key - this account has to reconnect Google")).toMatch(/Reconnect Google/);
+    expect(undeliveredNotice("Google refused the stored grant (invalid_grant: Token has been expired or revoked) - this account has to reconnect Google")).toMatch(/Reconnect Google/);
+  });
+
+  it("says nothing when there is nothing to report, and keeps other reasons as they came", async () => {
+    const { undeliveredNotice, backoffMinutes } = await import("@/lib/reminderNotice");
+    expect(undeliveredNotice(null)).toBeNull();
+    expect(undeliveredNotice("Gmail refused the send (403: insufficient scope)")).toMatch(/Couldn't reach you: Gmail refused the send/);
+    expect([1, 2, 3, 4, 5, 9].map(backoffMinutes)).toEqual([1, 5, 15, 30, 60, 60]);
   });
 });

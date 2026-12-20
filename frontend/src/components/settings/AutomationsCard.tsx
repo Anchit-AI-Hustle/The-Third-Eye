@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Workflow, Pause, Play, Trash2, AlertCircle, Loader2, Clock } from "lucide-react";
 import { dataUpdate, dataDelete } from "@/lib/dataClient";
+import { undeliveredNotice } from "@/lib/reminderNotice";
 import { formatRelativeTime } from "@/lib/utils";
 import { REMINDERS_CHANGED } from "@/lib/localReminders";
 
@@ -16,7 +17,9 @@ interface Automation {
   fireAt: string;
   recurrence: string | null;
   status: "pending" | "paused";
-  lastRun: { channel: string; status: string; at: string } | null;
+  lastRun: { channel: string; status: string; detail?: string | null; at: string } | null;
+  lastError?: string | null;
+  attempts?: number;
 }
 
 export function AutomationsCard() {
@@ -126,6 +129,9 @@ export function AutomationsCard() {
                       <span className="text-text-muted">Not run yet</span>
                     )}
                   </div>
+                  {a.lastError ? (
+                    <div className="text-[10px] font-mono mt-0.5 text-accent-red">{undeliveredNotice(a.lastError)}</div>
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
