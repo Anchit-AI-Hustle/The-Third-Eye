@@ -9,6 +9,7 @@ import { syncStaleChats } from "@/lib/chatTasks";
 import { notifyWhatsApp } from "@/lib/whatsapp";
 import { notifyNewFeaturePRs } from "@/lib/featureRequests";
 import { escapeHtml, logNotification, mailboxFor, runReminders, type MailboxCache } from "@/lib/reminders";
+import { cronAuthorized } from "@/lib/cron";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -18,7 +19,7 @@ export const maxDuration = 60;
 // daily song (lib/music/daily.ts). No-ops cleanly when the
 // service-role key / Google client / encryption key are unconfigured.
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) return new Response("Unauthorized", { status: 401 });
+  if (!cronAuthorized(req)) return new Response("Unauthorized", { status: 401 });
   const sb = getDb();
   if (!sb) return json({ error: "Database not configured" }, 501);
 
@@ -32,14 +33,6 @@ export async function GET(req: NextRequest) {
   // Its own cron entry: up to 8 model calls would crowd the 60s budget of "all".
   if (job === "chat_tasks") out.chatTasks = await syncStaleChats(sb);
   return json(out);
-}
-
-function authorized(req: NextRequest): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return process.env.NODE_ENV !== "production"; // allow in dev only
-  // Header only — query-string secrets leak into logs/proxies. Vercel Cron
-  // sends Authorization: Bearer <CRON_SECRET> automatically.
-  return req.headers.get("authorization") === `Bearer ${secret}`;
 }
 
 async function runDigest(sb: Db) {

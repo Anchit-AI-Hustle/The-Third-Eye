@@ -5,6 +5,7 @@ import { originFromRequest } from "@/lib/googleToken";
 import { llmStatus } from "@/lib/llmCascade";
 import { NO_PROVIDER, runThroughChat, workOrder } from "@/lib/taskAutopilot";
 import { claimTask, dueForRun, OPEN_STATUSES, recordRun, TASK_COLUMNS, type TaskRow } from "@/lib/taskAutopilotServer";
+import { cronAuthorized } from "@/lib/cron";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -21,10 +22,7 @@ const RUN_MS = 50_000;
 const MIN_RUN_MS = 15_000;
 
 export async function GET(req: NextRequest) {
-  const secret = process.env.CRON_SECRET;
-  if (secret ? req.headers.get("authorization") !== `Bearer ${secret}` : process.env.NODE_ENV === "production") {
-    return Response.json({ error: "unauthorized" }, { status: 401 });
-  }
+  if (!cronAuthorized(req)) return Response.json({ error: "unauthorized" }, { status: 401 });
   const sb = getDb();
   const origin = (process.env.NEXTAUTH_URL || originFromRequest(req)).replace(/\/$/, "");
   if (!sb || !origin) return Response.json({ error: "Autopilot needs the database and a public origin." }, { status: 501 });

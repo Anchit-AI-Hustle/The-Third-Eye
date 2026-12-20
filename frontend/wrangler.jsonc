@@ -7,7 +7,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "the-third-eye",
-  "main": ".open-next/worker.js",
+  "main": "./worker.ts",
   "compatibility_date": "2026-11-04",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": {

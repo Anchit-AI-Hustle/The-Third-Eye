@@ -64,6 +64,23 @@ and hands the Worker a plaintext connection on a private host, which the Worker
 can use. The app reads the connection string from the `HYPERDRIVE` binding and
 falls back to `DATABASE_URL` everywhere else (local dev, CI, migrations).
 
+## The scheduled handler (2026-12-20)
+
+The three cron triggers had nothing to answer them: `main` was the plain
+OpenNext worker, and the `cron-worker.mjs` the build wrote was never referenced
+by anything. Nothing the crons do - the nightly digest, due reminders, the Gmail
+scan, the task autopilot - ran on a schedule; reminders only fired when the app
+was open.
+
+`main` is now `./worker.ts`: it imports `.open-next/worker.js`, keeps its fetch
+handler, and exports `scheduled`, which invokes `/api/cron/dispatch`,
+`/api/cron/scrape-gmail` and `/api/cron/autopilot` in process (no network hop, no
+bearer token). The routes recognise that call with `cronAuthorized()`: it carries
+the marker header and no `cf-connecting-ip`, which only a call from inside the
+Worker can do.
+
+To undo: set `main` back to `.open-next/worker.js`.
+
 ## The destination
 
 That change is made (see Committed config below): `frontend/wrangler.jsonc` carries
