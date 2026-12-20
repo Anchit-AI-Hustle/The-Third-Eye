@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { getDb, type Db } from "@/lib/db";
-import { sendGmail } from "@/lib/google";
+import { sendGmailDetailed } from "@/lib/google";
 import { sendPush } from "@/lib/push";
 import { leadRecommendation } from "@/lib/digest";
 import { dispatchDaily } from "@/lib/music/daily";
@@ -46,12 +46,16 @@ async function runDigest(sb: Db) {
 
   for (const u of users) {
     const email = u.user_id;
+    // Skip only when the digest actually reached them today. A row that says
+    // "failed" is not delivery: the next fire tries again, which is also what
+    // makes a reconnect take effect the same day instead of the next one.
     const { data: already } = await sb
       .from("notification_log")
       .select("id")
       .eq("user_id", email)
       .eq("kind", "daily_digest")
       .eq("ref_id", today)
+      .eq("status", "sent")
       .maybeSingle();
     if (already) continue;
 
@@ -64,10 +68,9 @@ async function runDigest(sb: Db) {
     const { data: goals } = await sb.from("goals").select("title, current, target, unit").eq("user_id", email).limit(20);
 
     const html = digestHtml(tasks ?? [], goals ?? [], today);
-    const { token, to } = await mailboxFor(sb, cache, email);
-    const ok = token && to
-      ? await sendGmail(token, to, `🗓️ Your JARVIS daily briefing - ${today}`, html)
-      : false;
+    const { token, to, reason } = await mailboxFor(sb, cache, email);
+    const sent = token && to ? await sendGmailDetailed(token, to, `🗓️ Your JARVIS daily briefing - ${today}`, html) : { ok: false, reason: null };
+    const ok = sent.ok;
     // The push is what actually reaches them, so lead with the recommendation
     // rather than a count they'd have to open the app to act on.
     const lead = leadRecommendation(tasks ?? [], goals ?? [], today);
@@ -79,7 +82,7 @@ async function runDigest(sb: Db) {
     );
     const top = (tasks ?? []).slice(0, 5).map((t) => `• ${t.title}${t.due_date ? ` (due ${t.due_date})` : ""}`).join("\n");
     const whatsapped = await notifyWhatsApp(email, `🗓️ Daily briefing - ${today}\n${lead ? `${lead.text}\n` : ""}${top || "No open tasks - clear runway."}`);
-    await logNotification(sb, email, "daily_digest", today, "email", ok ? "sent" : "failed");
+    await logNotification(sb, email, "daily_digest", today, "email", ok ? "sent" : "failed", ok ? null : (sent.reason ?? reason ?? "no Google token to send with"));
     if (whatsapped) await logNotification(sb, email, "daily_digest", today, "whatsapp", "sent");
     if (ok || whatsapped) sent++;
   }

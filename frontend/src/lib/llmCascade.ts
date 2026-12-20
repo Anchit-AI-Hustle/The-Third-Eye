@@ -116,8 +116,11 @@ function healthName(provider: string): string {
 // settings change, not a code release.
 const DEFAULT_MODELS = {
   openai: "gpt-4o-mini",
-  gemini: "gemini-2.5-flash",
-  geminiPro: "gemini-2.5-pro",
+  // 2.5 Flash was retired ("no longer available to new users", 404), and a
+  // default nobody serves benched the provider on every health check. This is
+  // the model the deployment's key actually answers on.
+  gemini: "gemini-3.1-flash-lite",
+  geminiPro: "gemini-3.1-pro-preview",
   grok: "grok-4.7",
   groq: "openai/gpt-oss-120b",
   cerebras: "gpt-oss-120b",
@@ -144,6 +147,11 @@ export function modelFor(provider: ModelProvider): string {
 // model is gone, ask it which models it serves now and switch this instance to
 // the best match. MODEL env vars still win; this only covers a stale default.
 const MODEL_PREFS: Record<string, RegExp[]> = {
+  // Gemini retires model names out from under a deployment; when the configured
+  // one 404s, take a flash the key actually lists (a full flash first, so the
+  // lite provider keeps its separate free quota when one is available).
+  gemini: [/^gemini-[\d.]+-flash$/, /^gemini-flash-latest$/, /flash-lite/],
+  geminiPro: [/^gemini-[\d.]+-pro$/, /^gemini-pro-latest$/, /-pro-preview$/],
   groq: [/gpt-oss-120b/, /qwen3\.\d+-27b/, /kimi-k2/, /gpt-oss-20b/],
   cerebras: [/gpt-oss-120b/, /qwen-3/, /zai-glm/],
   openrouter: [/nemotron-3-super.*:free$/, /gemma-4-31b.*:free$/, /nemotron-3-ultra.*:free$/, /gpt-oss.*:free$/, /deepseek.*:free$/, /qwen.*:free$/, /:free$/],
@@ -160,7 +168,7 @@ const liveModels = new Map<string, string>();
 // answering after 2.5 Flash's daily allowance is gone. It runs as its own
 // provider, "gemini-lite", so a quota bench on one doesn't bench the other.
 const GEMINI_OPENAI_BASE = `${GEMINI_BASE}/openai`;
-const GEMINI_LITE_MODEL = "gemini-2.5-flash-lite";
+const GEMINI_LITE_MODEL = "gemini-3.1-flash-lite";
 const MAX_ALTERNATES = 3;
 const MODEL_LIST_TTL_MS = 10 * 60_000;
 const modelLists = new Map<string, { at: number; ids: string[] }>();

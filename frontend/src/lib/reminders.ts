@@ -1,12 +1,13 @@
 import type { Db } from "@/lib/db";
 import { decrypt } from "@/lib/crypto";
-import { accessTokenFromRefresh, gmailAddressFor, sendGmail } from "@/lib/google";
+import { refreshAccessTokenDetailed, gmailAddressFor, sendGmailDetailed } from "@/lib/google";
 import { isEmailIdentity } from "@/lib/serverIdentity";
 import { sendPush } from "@/lib/push";
 import { notifyWhatsApp } from "@/lib/whatsapp";
 
-// Cache one access token, and one delivery address, per user across a run.
-type Mailbox = { token: string | null; to: string | null };
+// Cache one access token, one delivery address and, when there is no token, the
+// reason there is none - so a failed send can say why instead of just "failed".
+type Mailbox = { token: string | null; to: string | null; reason: string | null };
 export type MailboxCache = Map<string, Mailbox>;
 
 const RETRY_MS = 10 * 60_000;
@@ -24,16 +25,38 @@ export async function mailboxFor(sb: Db, cache: MailboxCache, userId: string): P
     .select("refresh_token_enc, email")
     .eq("user_id", userId)
     .maybeSingle();
-  const refresh = data?.refresh_token_enc ? decrypt(data.refresh_token_enc) : null;
-  const token = refresh ? await accessTokenFromRefresh(refresh) : null;
+  const row = data as { refresh_token_enc?: string | null; email?: string | null } | null;
+  if (!row) {
+    const box: Mailbox = { token: null, to: null, reason: "no Google account is connected for this user" };
+    cache.set(userId, box);
+    return box;
+  }
+  let reason: string | null = null;
+  let refresh: string | null = null;
+  if (row.refresh_token_enc) {
+    refresh = decrypt(row.refresh_token_enc);
+    // A decrypt that yields nothing means the stored token was written under a
+    // key this deployment no longer has (TOKEN_ENCRYPTION_KEY was rotated or
+    // replaced). Nothing here can recover it; the account has to reconnect.
+    if (!refresh) reason = "the stored Google token could not be decrypted with this deployment's key - this account has to reconnect Google";
+  } else {
+    reason = "the stored Google connection has no refresh token - this account has to reconnect Google";
+  }
+  let token: string | null = null;
+  if (refresh) {
+    const r = await refreshAccessTokenDetailed(refresh);
+    token = r.token;
+    reason = r.reason;
+  }
   // The address recorded when they connected is the reliable one. Asking Gmail
   // is the fallback for grants stored before that column existed, and it only
   // works on a scope that can read the mailbox — getProfile refuses a send-only
   // grant, which is why the stored value comes first.
   const to = isEmailIdentity(userId)
     ? userId
-    : (data?.email as string | undefined) || (token ? await gmailAddressFor(token) : null);
-  const box: Mailbox = { token, to };
+    : (row.email as string | undefined) || (token ? await gmailAddressFor(token) : null);
+  if (!to && !reason) reason = "the Google connection has no mailbox address to send to";
+  const box: Mailbox = { token, to, reason };
   cache.set(userId, box);
   return box;
 }
@@ -61,12 +84,17 @@ export async function runReminders(sb: Db, userId?: string) {
     const subject = `⏰ Reminder: ${r.title}`;
     const html = `<div style="font-family:system-ui,sans-serif"><h2>${escapeHtml(r.title)}</h2>${r.body ? `<p>${escapeHtml(r.body)}</p>` : ""}<p style="color:#888;font-size:12px">- JARVIS</p></div>`;
 
-    const { token, to } = await mailboxFor(sb, cache, r.user_id);
-    const emailed = token && to ? await sendGmail(token, to, subject, html) : false;
+    const { token, to, reason } = await mailboxFor(sb, cache, r.user_id);
+    const sent = token && to ? await sendGmailDetailed(token, to, subject, html) : { ok: false, reason: null };
+    const emailed = sent.ok;
     const pushed = await sendPush(r.user_id, r.title, r.body ?? "Reminder", "/assistant");
     const whatsapped = await notifyWhatsApp(r.user_id, `⏰ Reminder: ${r.title}${r.body ? `\n${r.body}` : ""}`);
 
-    if (token && to) await logNotification(sb, r.user_id, "reminder", r.id, "email", emailed ? "sent" : "failed");
+    if (token && to) {
+      await logNotification(sb, r.user_id, "reminder", r.id, "email", emailed ? "sent" : "failed", emailed ? null : (sent.reason ?? reason));
+    } else {
+      await logNotification(sb, r.user_id, "reminder", r.id, "email", "failed", reason ?? "no Google token to send with");
+    }
     if (pushed) await logNotification(sb, r.user_id, "reminder", r.id, "push", "sent");
     if (whatsapped) await logNotification(sb, r.user_id, "reminder", r.id, "whatsapp", "sent");
 
@@ -84,8 +112,8 @@ export async function runReminders(sb: Db, userId?: string) {
   return { due: due.length, fired };
 }
 
-export async function logNotification(sb: Db, userId: string, kind: string, refId: string, channel: string, status: string) {
-  await sb.from("notification_log").insert({ user_id: userId, kind, ref_id: refId, channel, status }).select().maybeSingle();
+export async function logNotification(sb: Db, userId: string, kind: string, refId: string, channel: string, status: string, detail: string | null = null) {
+  await sb.from("notification_log").insert({ user_id: userId, kind, ref_id: refId, channel, status, detail }).select().maybeSingle();
 }
 
 export function nextOccurrence(fireAt: string, recurrence: string | null, nowIso: string): string | null {

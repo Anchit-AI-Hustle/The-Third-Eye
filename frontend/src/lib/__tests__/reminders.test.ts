@@ -26,7 +26,11 @@ function reminders() {
 
 vi.mock("@/lib/db", () => ({}));
 vi.mock("@/lib/crypto", () => ({ decrypt: () => null }));
-vi.mock("@/lib/google", () => ({ accessTokenFromRefresh: async () => null, gmailAddressFor: async () => null, sendGmail: async () => false }));
+vi.mock("@/lib/google", () => ({
+  refreshAccessTokenDetailed: async () => ({ token: null, reason: "Google refused the stored grant (invalid_grant) - this account has to reconnect Google" }),
+  gmailAddressFor: async () => null,
+  sendGmailDetailed: async () => ({ ok: false, reason: "Gmail refused the send (403: insufficient scope)" }),
+}));
 vi.mock("@/lib/serverIdentity", () => ({ isEmailIdentity: () => true }));
 let pushOk = true;
 const pushes: string[] = [];
@@ -78,6 +82,10 @@ describe("runReminders", () => {
     expect(await runReminders(sb, "me@x.com")).toMatchObject({ fired: 0 });
     expect(rows[0].status).toBe("pending");
     expect(new Date(rows[0].fire_at as string).getTime()).toBeGreaterThan(Date.now());
-    expect(logged).toEqual([]);
+    // The email row is written even though nothing could be sent, and it says
+    // why: a token that cannot be decrypted is the person's cue to reconnect.
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatchObject({ kind: "reminder", channel: "email", status: "failed" });
+    expect(String(logged[0].detail)).toMatch(/reconnect Google/);
   });
 });

@@ -2805,7 +2805,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           // one, and record what each says.
           const liteModel = process.env.GEMINI_LITE_MODEL?.trim()
             || (await storedModel("gemini-lite").catch(() => null))
-            || "gemini-2.5-flash-lite";
+            || "gemini-3.1-flash-lite";
           const liteBenched = await benchedReason("gemini-lite").catch(() => null);
           const primaryBenched = await benchedReason("gemini").catch(() => null);
           const candidates: Array<{ provider: string; model: string; benched: string | null }> = [
