@@ -24,7 +24,10 @@ async function publicKey(): Promise<string | null> {
     const res = await fetch("/api/push/subscribe");
     if (!res.ok) return (cachedKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? null);
     const body = (await res.json()) as { publicKey?: string };
-    cachedKey = body.publicKey ?? null;
+    // The server's key wins when it has one, so subscriptions match what it
+    // signs with; the build-time value is the fallback for a server that has no
+    // pair yet (and for tests, which stub the environment).
+    cachedKey = body.publicKey ?? process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? null;
   } catch {
     cachedKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? null;
   }
