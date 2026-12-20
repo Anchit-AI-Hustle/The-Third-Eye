@@ -34,9 +34,11 @@ vi.mock("@/lib/google", () => ({
 vi.mock("@/lib/serverIdentity", () => ({ isEmailIdentity: () => true }));
 let pushOk = true;
 const pushes: string[] = [];
+let pushThrows = false;
 vi.mock("@/lib/push", () => ({
   sendPushDetailed: async (_u: string, title: string) => {
     pushes.push(title);
+    if (pushThrows) throw new Error("push service exploded");
     return pushOk ? { ok: true, reason: null } : { ok: false, reason: "this account has no push subscription" };
   },
 }));
@@ -52,6 +54,7 @@ const sb = {
 const past = new Date(Date.now() - 60_000).toISOString();
 beforeEach(() => {
   pushOk = true;
+  pushThrows = false;
   pushes.length = 0;
   logged.length = 0;
   rows = [
@@ -121,6 +124,19 @@ describe("runReminders", () => {
     expect(rows[0].status).toBe("sent");
     expect(rows[0].attempts).toBe(0);
     expect(rows[0].last_error).toBeNull();
+  });
+});
+
+describe("a throw while delivering", () => {
+  it("still records the attempt instead of leaving the row claimed with nothing", async () => {
+    pushOk = false;
+    pushThrows = true;
+    const { runReminders } = await import("@/lib/reminders");
+    await runReminders(sb, "me@x.com");
+    expect(rows[0].attempts).toBe(1);
+    expect(String(rows[0].last_error)).toMatch(/push service exploded/);
+    expect(rows[0].status).toBe("pending");
+    expect(new Date(rows[0].fire_at as string).getTime() - Date.now()).toBeLessThan(3 * 60_000);
   });
 });
 

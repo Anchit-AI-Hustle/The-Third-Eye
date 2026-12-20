@@ -83,48 +83,60 @@ export async function runReminders(sb: Db, userId?: string) {
       .eq("id", r.id).eq("status", "pending").eq("fire_at", r.fire_at).select("id");
     if (!claimed?.length) continue;
 
-    const subject = `⏰ Reminder: ${r.title}`;
-    const html = `<div style="font-family:system-ui,sans-serif"><h2>${escapeHtml(r.title)}</h2>${r.body ? `<p>${escapeHtml(r.body)}</p>` : ""}<p style="color:#888;font-size:12px">- JARVIS</p></div>`;
+    // A throw anywhere in here used to leave the row claimed with no record of
+    // the attempt - a lost delivery with nothing to show for it. Whatever goes
+    // wrong, the row keeps the attempt and the reason.
+    try {
+      const subject = `⏰ Reminder: ${r.title}`;
+      const html = `<div style="font-family:system-ui,sans-serif"><h2>${escapeHtml(r.title)}</h2>${r.body ? `<p>${escapeHtml(r.body)}</p>` : ""}<p style="color:#888;font-size:12px">- JARVIS</p></div>`;
 
-    const { token, to, reason } = await mailboxFor(sb, cache, r.user_id);
-    const sent = token && to ? await sendGmailDetailed(token, to, subject, html) : { ok: false, reason: null };
-    const emailed = sent.ok;
-    const push = await sendPushDetailed(r.user_id, r.title, r.body ?? "Reminder", "/assistant");
-    const pushed = push.ok;
-    const whatsapped = await notifyWhatsApp(r.user_id, `⏰ Reminder: ${r.title}${r.body ? `\n${r.body}` : ""}`);
+      const { token, to, reason } = await mailboxFor(sb, cache, r.user_id);
+      const sent = token && to ? await sendGmailDetailed(token, to, subject, html) : { ok: false, reason: null };
+      const emailed = sent.ok;
+      const push = await sendPushDetailed(r.user_id, r.title, r.body ?? "Reminder", "/assistant");
+      const pushed = push.ok;
+      const whatsapped = await notifyWhatsApp(r.user_id, `⏰ Reminder: ${r.title}${r.body ? `\n${r.body}` : ""}`);
 
-    const emailFailure = sent.reason ?? reason ?? "no Google token to send with";
-    // Both dead channels, in one line, so the row explains the reminder rather
-    // than only the email half of it.
-    const failure = pushed ? emailFailure : `${emailFailure}; push: ${push.reason}`;
-    if (token && to) {
-      await logNotification(sb, r.user_id, "reminder", r.id, "email", emailed ? "sent" : "failed", emailed ? null : emailFailure);
-    } else {
-      await logNotification(sb, r.user_id, "reminder", r.id, "email", "failed", emailFailure);
-    }
-    if (pushed) await logNotification(sb, r.user_id, "reminder", r.id, "push", "sent");
-    else await logNotification(sb, r.user_id, "reminder", r.id, "push", "failed", push.reason);
-    if (whatsapped) await logNotification(sb, r.user_id, "reminder", r.id, "whatsapp", "sent");
+      const emailFailure = sent.reason ?? reason ?? "no Google token to send with";
+      // Both dead channels, in one line, so the row explains the reminder rather
+      // than only the email half of it.
+      const failure = pushed ? emailFailure : `${emailFailure}; push: ${push.reason}`;
+      if (token && to) {
+        await logNotification(sb, r.user_id, "reminder", r.id, "email", emailed ? "sent" : "failed", emailed ? null : emailFailure);
+      } else {
+        await logNotification(sb, r.user_id, "reminder", r.id, "email", "failed", emailFailure);
+      }
+      if (pushed) await logNotification(sb, r.user_id, "reminder", r.id, "push", "sent");
+      else await logNotification(sb, r.user_id, "reminder", r.id, "push", "failed", push.reason);
+      if (whatsapped) await logNotification(sb, r.user_id, "reminder", r.id, "whatsapp", "sent");
 
-    // Nothing reached them. The reminder stays pending - it must still fire once
-    // a channel works again - but the row now carries the attempt count and the
-    // reason, and the next try backs off instead of re-arming in ten minutes.
-    if (!(emailed || pushed || whatsapped)) {
+      // Nothing reached them. The reminder stays pending - it must still fire once
+      // a channel works again - but the row now carries the attempt count and the
+      // reason, and the next try backs off instead of re-arming in ten minutes.
+      if (!(emailed || pushed || whatsapped)) {
+        const attempts = (Number(r.attempts) || 0) + 1;
+        await sb.from("reminders").update({
+          attempts,
+          last_error: failure,
+          fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString(),
+        }).eq("id", r.id);
+        continue;
+      }
+      const next = nextOccurrence(r.fire_at, r.recurrence, now);
+      if (next) {
+        await sb.from("reminders").update({ fire_at: next, attempts: 0, last_error: null }).eq("id", r.id);
+      } else {
+        await sb.from("reminders").update({ status: "sent", sent_at: now, attempts: 0, last_error: null }).eq("id", r.id);
+      }
+      fired++;
+    } catch (e) {
       const attempts = (Number(r.attempts) || 0) + 1;
       await sb.from("reminders").update({
         attempts,
-        last_error: failure,
+        last_error: e instanceof Error ? e.message : String(e),
         fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString(),
       }).eq("id", r.id);
-      continue;
     }
-    const next = nextOccurrence(r.fire_at, r.recurrence, now);
-    if (next) {
-      await sb.from("reminders").update({ fire_at: next, attempts: 0, last_error: null }).eq("id", r.id);
-    } else {
-      await sb.from("reminders").update({ status: "sent", sent_at: now, attempts: 0, last_error: null }).eq("id", r.id);
-    }
-    fired++;
   }
   return { due: due.length, fired };
 }
