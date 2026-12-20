@@ -52,7 +52,10 @@ export async function sendPushDetailed(userId: string, title: string, body: stri
       }
     }),
   );
-  return anySent
-    ? { ok: true, reason: null }
-    : { ok: false, reason: "every push subscription refused the notification" };
+  if (anySent) return { ok: true, reason: null };
+  // Nothing was accepted, so none of these can deliver. Dropping them is what
+  // lets the device build a fresh subscription on its next load instead of
+  // re-registering one the push service will refuse forever.
+  await sb.from("push_subscriptions").delete().eq("user_id", userId).catch(() => null);
+  return { ok: false, reason: "every push subscription refused the notification (they were dropped so the device can re-subscribe)" };
 }
