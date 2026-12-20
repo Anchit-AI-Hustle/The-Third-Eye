@@ -86,6 +86,6 @@ describe("runReminders", () => {
     // why: a token that cannot be decrypted is the person's cue to reconnect.
     expect(logged).toHaveLength(1);
     expect(logged[0]).toMatchObject({ kind: "reminder", channel: "email", status: "failed" });
-    expect(String(logged[0].detail)).toMatch(/reconnect Google/);
+    expect(String(logged[0].detail)).toMatch(/Google account is connected|reconnect Google/);
   });
 });

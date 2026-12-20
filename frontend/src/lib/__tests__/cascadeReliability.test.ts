@@ -229,6 +229,9 @@ describe("requests too big for a provider's free per-minute token cap", () => {
 
   it("keeps tools working on Gemini Flash when Flash-Lite's quota is spent", async () => {
     process.env.GEMINI_API_KEY = "x".repeat(39);
+    // The two Gemini providers only have separate quotas when they are different
+    // models, so name them explicitly rather than relying on the defaults.
+    process.env.GEMINI_MODEL = "gemini-3.1-flash";
     stubFetch({ "generativelanguage.googleapis.com": (m) => (m.includes("lite") ? { status: 429, body: { error: { message: "You exceeded your current quota" } } } : lite) });
     const { toolCallCascade } = await import("@/lib/llmCascade");
     const out = await toolCallCascade({ messages: small, tools: [] });
