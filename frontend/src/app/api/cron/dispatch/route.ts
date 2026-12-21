@@ -25,11 +25,24 @@ export async function GET(req: NextRequest) {
 
   const job = new URL(req.url).searchParams.get("job") ?? "all";
   const out: Record<string, unknown> = {};
-  if (job === "all" || job === "reminders") out.reminders = await runReminders(sb);
-  if (job === "all" || job === "digest") out.digest = await runDigest(sb);
-  if (job === "all" || job === "music") out.music = await dispatchDaily(sb);
-  if (job === "all" || job === "providers") out.providers = await probeProviders();
-  if (job === "all" || job === "features") out.featurePRs = await notifyNewFeaturePRs().catch(() => 0);
+  // One job failing must not stop the ones after it. The provider probe runs
+  // last, so before this a throw in the song dispatch meant the health table
+  // silently stopped being refreshed - a scheduled step that did not happen and
+  // left nothing behind saying so.
+  const run = async (name: string, fn: () => Promise<unknown>) => {
+    try {
+      out[name] = await fn();
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      out[name] = { error: reason };
+      console.error(`cron dispatch: ${name} failed: ${reason}`);
+    }
+  };
+  if (job === "all" || job === "reminders") await run("reminders", () => runReminders(sb));
+  if (job === "all" || job === "digest") await run("digest", () => runDigest(sb));
+  if (job === "all" || job === "music") await run("music", () => dispatchDaily(sb));
+  if (job === "all" || job === "providers") await run("providers", () => probeProviders());
+  if (job === "all" || job === "features") await run("featurePRs", () => notifyNewFeaturePRs().catch(() => 0));
   // Its own cron entry: up to 8 model calls would crowd the 60s budget of "all".
   if (job === "chat_tasks") out.chatTasks = await syncStaleChats(sb);
   return json(out);
