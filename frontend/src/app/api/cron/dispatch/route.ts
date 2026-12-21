@@ -40,7 +40,21 @@ export async function GET(req: NextRequest) {
     }
     // The invocation has a fixed budget, so how long each job took is part of
     // what happened: without it, "the probe did not run" has no explanation.
-    out[`${name}Ms`] = Date.now() - started;
+    const ms = Date.now() - started;
+    out[`${name}Ms`] = ms;
+    // A row per job, so "it ran and there was nothing to change" is provable
+    // rather than inferred from a table that only moves when something changes.
+    try {
+      const detail = out[name];
+      await sb.from("cron_runs").insert({
+        job: name,
+        ok: !(detail && typeof detail === "object" && "error" in (detail as Record<string, unknown>)),
+        ms,
+        detail: JSON.stringify(detail).slice(0, 500),
+      });
+    } catch (e) {
+      console.error(`cron dispatch: could not record ${name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
   // Cheap and load-bearing first. The provider probe and the digests used to sit
   // behind the song dispatch, which makes up to eight model calls per user - it
