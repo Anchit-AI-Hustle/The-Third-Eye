@@ -30,6 +30,7 @@ export async function GET(req: NextRequest) {
   // silently stopped being refreshed - a scheduled step that did not happen and
   // left nothing behind saying so.
   const run = async (name: string, fn: () => Promise<unknown>) => {
+    const started = Date.now();
     try {
       out[name] = await fn();
     } catch (e) {
@@ -37,12 +38,19 @@ export async function GET(req: NextRequest) {
       out[name] = { error: reason };
       console.error(`cron dispatch: ${name} failed: ${reason}`);
     }
+    // The invocation has a fixed budget, so how long each job took is part of
+    // what happened: without it, "the probe did not run" has no explanation.
+    out[`${name}Ms`] = Date.now() - started;
   };
+  // Cheap and load-bearing first. The provider probe and the digests used to sit
+  // behind the song dispatch, which makes up to eight model calls per user - it
+  // could spend the whole budget and leave the health table stale with nothing
+  // recording why.
   if (job === "all" || job === "reminders") await run("reminders", () => runReminders(sb));
-  if (job === "all" || job === "digest") await run("digest", () => runDigest(sb));
-  if (job === "all" || job === "music") await run("music", () => dispatchDaily(sb));
   if (job === "all" || job === "providers") await run("providers", () => probeProviders());
+  if (job === "all" || job === "digest") await run("digest", () => runDigest(sb));
   if (job === "all" || job === "features") await run("featurePRs", () => notifyNewFeaturePRs().catch(() => 0));
+  if (job === "all" || job === "music") await run("music", () => dispatchDaily(sb));
   // Its own cron entry: up to 8 model calls would crowd the 60s budget of "all".
   if (job === "chat_tasks") out.chatTasks = await syncStaleChats(sb);
   return json(out);
