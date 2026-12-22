@@ -44,16 +44,24 @@ export async function GET(req: NextRequest) {
     out[`${name}Ms`] = ms;
     // A row per job, so "it ran and there was nothing to change" is provable
     // rather than inferred from a table that only moves when something changes.
-    try {
-      const detail = out[name];
-      await sb.from("cron_runs").insert({
-        job: name,
-        ok: !(detail && typeof detail === "object" && "error" in (detail as Record<string, unknown>)),
-        ms,
-        detail: JSON.stringify(detail).slice(0, 500),
+    const detail = out[name];
+    const ok = !(detail && typeof detail === "object" && "error" in (detail as Record<string, unknown>));
+    const text = (() => {
+      try { return (JSON.stringify(detail) ?? String(detail)).slice(0, 500); } catch { return String(detail).slice(0, 500); }
+    })();
+    const { error } = await sb.from("cron_runs").insert({ job: name, ok, ms, detail: text });
+    if (error) {
+      // A recorder that fails quietly is no better than no recorder. The failure
+      // goes where the other cron failures go, so it can be read back.
+      console.error(`cron dispatch: could not record ${name}: ${error.message}`);
+      await sb.from("notification_log").insert({
+        user_id: "system",
+        kind: "cron_run",
+        ref_id: name,
+        channel: "internal",
+        status: "failed",
+        detail: `cron_runs insert failed: ${error.message}`.slice(0, 500),
       });
-    } catch (e) {
-      console.error(`cron dispatch: could not record ${name}: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
   // Cheap and load-bearing first. The provider probe and the digests used to sit
