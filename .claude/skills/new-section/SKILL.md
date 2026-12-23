@@ -5,6 +5,8 @@ description: Build or rebuild a page section for this website. Use whenever the 
 
 # New Section Workflow
 
+Building a whole new page or site, or changing its design direction? Start with `.claude/skills/website-creation/SKILL.md`. Stay here for one section of an existing page.
+
 Follow these steps in order whenever adding or rebuilding a page section:
 
 1. **Read the design rules first**
