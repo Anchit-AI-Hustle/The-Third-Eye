@@ -287,3 +287,22 @@ When you're done, look at all of them at 1440 wide and 390 wide and tell me what
 ```text
 I've put a [length]-second video in the project folder: [file name]. It shows [what happens in it]. Add a new section called "[name]", after "[section]", where scrolling plays this video: scroll down and [it moves forward], scroll up and it goes back. Prepare the video for the web first, so that scrubbing is smooth. Beside it, [number] short lines appear one at a time: [the lines]. With reduced motion turned on, show a still image instead. Don't change anything else.
 ```
+
+---
+
+## Taste references (uses `.claude/skills/website-creation/SKILL.md`)
+
+### Check that Taste works
+```text
+Use Taste to find three references for a [mood] [type of business] website. Show me each one and tell me what you like about it.
+```
+
+### Build from the one you like
+```text
+Build me a website for [your business]. Use [reference site] from Taste as the main reference for the colors, the type, and the style. Give my site its own name, words, and layout so it is inspired by that site and not a copy of it. When you're done, open the page, look at it, and fix anything that is cut off or overlapping.
+```
+
+### Save credits (add to either prompt)
+```text
+Only use Taste searches. Don't run any extractions unless I say so.
+```
