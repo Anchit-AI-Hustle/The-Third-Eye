@@ -14,8 +14,36 @@
 // @ts-ignore - .open-next/worker.js is produced by the build, not in the repo
 import openNextWorker from "./.open-next/worker.js";
 
+// One invocation has a fixed subrequest budget, and every database query, push
+// and Gmail call spends it. Running every job from every trigger meant the
+// heavier ones were cut off mid-run: on 2026-12-24 the 01:30Z fire wrote its
+// reminders and its provider probe, started the digests, and then stopped -
+// no digest row, no music, no feature PRs, and nothing saying why. Each trigger
+// now runs the jobs that fit in it, so a fire that overruns loses nothing else.
+const PLANS: Record<string, readonly string[]> = {
+  // 01:30 UTC: the due reminders, the provider probe and the Gmail scan.
+  "30 1 * * *": [
+    "/api/cron/dispatch?job=reminders",
+    "/api/cron/dispatch?job=providers",
+    "/api/cron/scrape-gmail",
+  ],
+  // 02:15 UTC: the daily digest, which is the heaviest single job.
+  "15 2 * * *": ["/api/cron/dispatch?job=digest"],
+  // 02:45 UTC: the song dispatch, the feature PR check and the task autopilot.
+  "45 2 * * *": [
+    "/api/cron/dispatch?job=music",
+    "/api/cron/dispatch?job=features",
+    "/api/cron/autopilot",
+  ],
+};
+
+// A trigger we do not recognise still gets everything, in the cheap-first order.
 const JOBS = [
-  "/api/cron/dispatch?job=all",
+  "/api/cron/dispatch?job=reminders",
+  "/api/cron/dispatch?job=providers",
+  "/api/cron/dispatch?job=digest",
+  "/api/cron/dispatch?job=features",
+  "/api/cron/dispatch?job=music",
   "/api/cron/scrape-gmail",
   "/api/cron/autopilot",
 ] as const;
@@ -25,8 +53,9 @@ type ExecutionContext = { waitUntil(promise: Promise<unknown>): void };
 
 export default {
   fetch: openNextWorker.fetch as (req: Request, env: unknown, ctx: unknown) => Promise<Response>,
-  async scheduled(_controller: ScheduledController, env: unknown, ctx: ExecutionContext) {
-    for (const path of JOBS) {
+  async scheduled(controller: ScheduledController, env: unknown, ctx: ExecutionContext) {
+    const jobs = (controller.cron && PLANS[controller.cron]) || JOBS;
+    for (const path of jobs) {
       const started = Date.now();
       try {
         const res = await openNextWorker.fetch(
