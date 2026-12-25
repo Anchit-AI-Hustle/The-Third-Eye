@@ -81,6 +81,27 @@ Worker can do.
 
 To undo: set `main` back to `.open-next/worker.js`.
 
+## Cron triggers: three, not five (2026-12-25)
+
+This Worker gets **three** cron triggers. That was established the hard way: a
+fourth (`*/15 * * * *` added alongside the three daily ones) was rejected at
+deploy - the Workers build failed and nothing shipped - not read off a quota
+page. Any future scheduling decision has to live inside three.
+
+Current layout, chosen so each invocation fits its budget:
+
+| Trigger | Runs |
+| --- | --- |
+| `*/15 * * * *` | the due-reminder sweep, nothing else |
+| `15 2 * * *` | the digest (8.2s alone), provider probe, feature PR check, song dispatch |
+| `45 2 * * *` | the Gmail scan and the task autopilot (up to 50s) |
+
+Why the split: one invocation has a fixed subrequest budget, and every query,
+push and Gmail call spends it. Before the split, the 01:30Z fire wrote its
+reminders and its provider probe, started the digests, and then stopped - no
+digest row, no music, nothing saying why. `cron_runs` records one row per job
+per fire, which is what made that visible.
+
 ## The destination
 
 That change is made (see Committed config below): `frontend/wrangler.jsonc` carries
