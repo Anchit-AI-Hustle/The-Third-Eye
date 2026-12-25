@@ -29,6 +29,11 @@ const PLANS: Record<string, readonly string[]> = {
   ],
   // 02:15 UTC: the daily digest, which is the heaviest single job.
   "15 2 * * *": ["/api/cron/dispatch?job=digest"],
+  // Every quarter hour: nothing but the due reminders. A reminder set for 3pm
+  // used to wait for the next day's 01:30Z sweep, which is not a reminder, it is
+  // a note. This is the cheapest trigger that keeps delivery near the time: one
+  // job, a few seconds, and the app's own sweep still covers him while it is open.
+  "*/15 * * * *": ["/api/cron/dispatch?job=reminders"],
   // 02:45 UTC: the song dispatch, the feature PR check and the task autopilot.
   "45 2 * * *": [
     "/api/cron/dispatch?job=music",
