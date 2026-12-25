@@ -117,9 +117,12 @@ function healthName(provider: string): string {
 const DEFAULT_MODELS = {
   openai: "gpt-4o-mini",
   // 2.5 Flash was retired ("no longer available to new users", 404), and a
-  // default nobody serves benched the provider on every health check. This is
-  // the model the deployment's key actually answers on.
-  gemini: "gemini-3.1-flash-lite",
+  // default nobody serves benched the provider on every health check. This is a
+  // different model from the lite provider on purpose: two provider names
+  // pointing at one model share one free quota, and a single 429 then removes
+  // every tool-capable path at once. If this name is retired too, MODEL_PREFS
+  // takes a flash from the key's own model list instead.
+  gemini: "gemini-3.5-flash",
   geminiPro: "gemini-3.1-pro-preview",
   grok: "grok-4.7",
   groq: "openai/gpt-oss-120b",

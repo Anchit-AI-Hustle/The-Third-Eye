@@ -60,7 +60,7 @@ describe("tier limits", () => {
   });
 
   it("gives premium the stronger chat model, and either can be moved by env", () => {
-    expect(modelFor(TIERS.free.chatModel)).toBe("gemini-3.1-flash-lite");
+    expect(modelFor(TIERS.free.chatModel)).toBe("gemini-3.5-flash");
     expect(modelFor(TIERS.premium.chatModel)).toBe("gemini-3.1-pro-preview");
     // With premium enforced, chat used the tier's hard-coded model and ignored the override.
     process.env.GEMINI_PRO_MODEL = "gemini-pro-latest";
