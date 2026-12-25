@@ -20,26 +20,23 @@ import openNextWorker from "./.open-next/worker.js";
 // reminders and its provider probe, started the digests, and then stopped -
 // no digest row, no music, no feature PRs, and nothing saying why. Each trigger
 // now runs the jobs that fit in it, so a fire that overruns loses nothing else.
+// Three triggers is what this Worker has, so each one carries a group that fits
+// in a single invocation. The reminder sweep needs the frequent slot: a reminder
+// set for 3pm waiting for the next day's sweep is not a reminder. Autopilot can
+// run for up to fifty seconds on its own, so it shares the late slot with the
+// Gmail scan and nothing else.
 const PLANS: Record<string, readonly string[]> = {
-  // 01:30 UTC: the due reminders, the provider probe and the Gmail scan.
-  "30 1 * * *": [
-    "/api/cron/dispatch?job=reminders",
-    "/api/cron/dispatch?job=providers",
-    "/api/cron/scrape-gmail",
-  ],
-  // 02:15 UTC: the daily digest, which is the heaviest single job.
-  "15 2 * * *": ["/api/cron/dispatch?job=digest"],
-  // Every quarter hour: nothing but the due reminders. A reminder set for 3pm
-  // used to wait for the next day's 01:30Z sweep, which is not a reminder, it is
-  // a note. This is the cheapest trigger that keeps delivery near the time: one
-  // job, a few seconds, and the app's own sweep still covers him while it is open.
+  // Every quarter hour: nothing but the due reminders.
   "*/15 * * * *": ["/api/cron/dispatch?job=reminders"],
-  // 02:45 UTC: the song dispatch, the feature PR check and the task autopilot.
-  "45 2 * * *": [
-    "/api/cron/dispatch?job=music",
+  // 02:15 UTC: the digest, which is the heaviest single job, plus the cheap ones.
+  "15 2 * * *": [
+    "/api/cron/dispatch?job=digest",
+    "/api/cron/dispatch?job=providers",
     "/api/cron/dispatch?job=features",
-    "/api/cron/autopilot",
+    "/api/cron/dispatch?job=music",
   ],
+  // 02:45 UTC: the Gmail scan and the task autopilot, which needs the room.
+  "45 2 * * *": ["/api/cron/scrape-gmail", "/api/cron/autopilot"],
 };
 
 // A trigger we do not recognise still gets everything, in the cheap-first order.
