@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { dueForRun, failedAttempts, MAX_ATTEMPTS, RETRY_AFTER_MS } from "@/lib/taskAutopilotServer";
+import { dueForRun, failedAttempts, MAX_ATTEMPTS, recordRun, RETRY_AFTER_MS } from "@/lib/taskAutopilotServer";
 import { NO_PROVIDER, STALE_MS, workOrder } from "@/lib/taskAutopilot";
+import { NO_ACTION_REPLY } from "@/lib/actionClaims";
 
 const now = Date.parse("2026-10-17T12:00:00Z");
 const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -54,5 +55,44 @@ describe("which tasks the autopilot takes", () => {
       { id: "urgent-overdue", priority: "urgent", due_date: "2026-09-01" },
     ]).map((t) => t.id);
     expect(order).toEqual(["urgent-overdue", "urgent-later", "high", "low"]);
+  });
+});
+
+// A run whose tool path died did no work. It must leave the task exactly as it
+// found it and record the failure in its own record, not on his task list.
+function fakeDb() {
+  const writes: { table: string; payload: Record<string, unknown> }[] = [];
+  const chain: { eq: () => unknown; is: () => unknown } = { eq: () => chain, is: () => chain };
+  const sb = {
+    from: (table: string) => ({
+      update: (payload: Record<string, unknown>) => { writes.push({ table, payload }); return chain; },
+      insert: (payload: Record<string, unknown>) => { writes.push({ table, payload }); return chain; },
+    }),
+  };
+  return { sb: sb as never, writes };
+}
+
+describe("a run whose tool path died", () => {
+  const run = { text: NO_ACTION_REPLY, checklist: [], confirms: [], stopReason: "end_turn" };
+
+  it("leaves the task as it found it and records the failure on its own row", async () => {
+    const { sb, writes } = fakeDb();
+    const task = { id: "t1", title: "Fix failing tests", status: "todo", autopilot_status: null, autopilot_at: null, all_updates: null };
+    const out = await recordRun(sb, "a@b.c", task, run, []);
+    expect(out.status).toBe("failed");
+    expect(out.toolsDown).toBe(true);
+    const taskWrite = writes.find((w) => w.table === "tasks")!;
+    expect(taskWrite.payload).toEqual({ autopilot_status: null, autopilot_at: null });
+    const runRow = writes.find((w) => w.table === "cron_runs")!;
+    expect(runRow.payload.job).toBe("autopilot");
+    expect(runRow.payload.ok).toBe(false);
+  });
+
+  it("puts back the claim a task already carried", async () => {
+    const { sb, writes } = fakeDb();
+    const at = "2026-12-24T02:45:00.000Z";
+    const task = { id: "t2", title: "Review access", status: "in_progress", autopilot_status: "needs_you", autopilot_at: at, all_updates: "[2026-11-12 10:43 · Autopilot] JARVIS is waiting for a free AI provider" };
+    await recordRun(sb, "a@b.c", task, run, []);
+    expect(writes.find((w) => w.table === "tasks")!.payload).toEqual({ autopilot_status: "needs_you", autopilot_at: at });
   });
 });

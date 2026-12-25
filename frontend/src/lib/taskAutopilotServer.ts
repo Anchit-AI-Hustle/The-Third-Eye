@@ -24,7 +24,7 @@ export async function claimTask(sb: Db, email: string, task: TaskRow): Promise<A
   return { id: task.id, title: task.title, description: task.description, due_date: task.due_date, priority: task.priority, retry: task.autopilot_status === "running" };
 }
 
-export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string; followUpFailures: string[] }> {
+export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string; followUpFailures: string[]; toolsDown?: boolean }> {
   const now = new Date().toISOString();
   const { status, report } = judgeRun({
     text: String(run.text ?? ""),
@@ -46,7 +46,8 @@ export async function recordRun(sb: Db, email: string, task: TaskRow, run: Autop
       ms: 0,
       detail: `tool path down; left "${task.title}" untouched`.slice(0, 500),
     });
-    return { status: "failed", report: NO_ACTION_REPLY, followUpFailures: [] };
+    // toolsDown tells the caller to stop the batch: the next task would fail the same way.
+    return { status: "failed", report: NO_ACTION_REPLY, followUpFailures: [], toolsDown: true };
   }
 
   // Follow-ups it creates are tagged so the autopilot does not work them in turn.
