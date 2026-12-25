@@ -3,6 +3,7 @@ import { logActivity } from "@/lib/activity";
 import { askInChat } from "@/lib/askInChat";
 import { applySideEffects } from "@/lib/whatsapp";
 import { judgeRun, NO_PROVIDER, STALE_MS, type AutopilotRun, type AutopilotStatus, type AutopilotTask } from "@/lib/taskAutopilot";
+import { NO_ACTION_REPLY } from "@/lib/actionClaims";
 
 // Claiming a task and recording a run's outcome, shared by the browser path
 // (/api/tasks/autopilot) and the scheduled server run (/api/cron/autopilot).
@@ -23,7 +24,7 @@ export async function claimTask(sb: Db, email: string, task: TaskRow): Promise<A
   return { id: task.id, title: task.title, description: task.description, due_date: task.due_date, priority: task.priority, retry: task.autopilot_status === "running" };
 }
 
-export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string; followUpFailures: string[] }> {
+export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string; followUpFailures: string[]; toolsDown?: boolean }> {
   const now = new Date().toISOString();
   const { status, report } = judgeRun({
     text: String(run.text ?? ""),
@@ -32,6 +33,23 @@ export async function recordRun(sb: Db, email: string, task: TaskRow, run: Autop
     stopReason: run.stopReason,
     error: run.error,
   });
+  // A run whose tool path died did no work. Annotating the task for that turns his
+  // list into a log of our outages: the status changed, a line appeared, and he is
+  // left with a task that looks half-done and a failure he did not cause. Leave the
+  // task exactly as it was found and put the failure in the run's own record.
+  const toolsDown = status !== "done" && effects.length === 0 && String(run.text ?? "").includes(NO_ACTION_REPLY.slice(0, 60));
+  if (toolsDown) {
+    await sb.from("tasks").update({ autopilot_status: task.autopilot_status ?? null, autopilot_at: task.autopilot_at ?? null }).eq("user_id", email).eq("id", task.id);
+    await sb.from("cron_runs").insert({
+      job: "autopilot",
+      ok: false,
+      ms: 0,
+      detail: `tool path down; left "${task.title}" untouched`.slice(0, 500),
+    });
+    // toolsDown tells the caller to stop the batch: the next task would fail the same way.
+    return { status: "failed", report: NO_ACTION_REPLY, followUpFailures: [], toolsDown: true };
+  }
+
   // Follow-ups it creates are tagged so the autopilot does not work them in turn.
   const followUps = await applySideEffects(email, effects.filter((e) => !(e.type === "task_update" && e.data?.id === task.id) && !(e.type === "task_delete" && e.data?.id === task.id)), SOURCE);
   for (const f of effects.filter((e) => e.type === "file" && typeof e.data?.content === "string")) {

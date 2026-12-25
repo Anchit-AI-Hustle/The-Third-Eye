@@ -57,8 +57,11 @@ export async function GET(req: NextRequest) {
         timezone: process.env.WHATSAPP_TIMEZONE || "Asia/Kolkata",
         signal: AbortSignal.timeout(deadline - Date.now()),
       });
-      const { status, report } = await recordRun(sb, email, task, run, effects);
-      results.push({ id: task.id, status: report.startsWith(NO_PROVIDER) ? "waiting" : status });
+      const rec = await recordRun(sb, email, task, run, effects);
+      results.push({ id: task.id, status: rec.report.startsWith(NO_PROVIDER) ? "waiting" : rec.status });
+      // A run whose tool path died would die the same way for every task after it:
+      // stop the batch instead of spending the rest of the list on an outage.
+      if (rec.toolsDown) break;
     } catch (e) {
       // One task failing must not take the batch with it: the rest still run, and
       // the failure is reported in the response instead of ending the loop.
