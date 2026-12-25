@@ -153,7 +153,9 @@ const MODEL_PREFS: Record<string, RegExp[]> = {
   // Gemini retires model names out from under a deployment; when the configured
   // one 404s, take a flash the key actually lists (a full flash first, so the
   // lite provider keeps its separate free quota when one is available).
-  gemini: [/^gemini-[\d.]+-flash$/, /^gemini-flash-latest$/, /flash-lite/],
+  // No flash-lite fallback here on purpose: landing on the lite model would put
+  // both provider names back on one free quota, which is the bug this avoids.
+  gemini: [/^gemini-[\d.]+-flash$/, /^gemini-flash-latest$/],
   geminiPro: [/^gemini-[\d.]+-pro$/, /^gemini-pro-latest$/, /-pro-preview$/],
   groq: [/gpt-oss-120b/, /qwen3\.\d+-27b/, /kimi-k2/, /gpt-oss-20b/],
   cerebras: [/gpt-oss-120b/, /qwen-3/, /zai-glm/],
@@ -725,8 +727,9 @@ export async function llmCascade(opts: LlmCascadeOptions): Promise<LlmCascadeRes
         startCooldown(healthName("openai"), res.retryAfterMs);
       }
     } else if (provider === "gemini" && keys.gemini) {
-      const model = modelFor("gemini");
-      const res = await callGemini(keys.gemini, model, opts);
+      // Same live-model recovery as the lite provider: a name Gemini retires
+      // must not bench this path for good.
+      const { res, model } = await withLiveModel("gemini", GEMINI_OPENAI_BASE, keys.gemini, modelFor("gemini"), (m) => callGemini(keys.gemini, m, opts));
       attempts.push(attempt("gemini", model, res));
       if (res.ok) { await noteSuccess(healthName("gemini"), model); return { text: res.text, provider: "gemini", model, attempts }; }
       if (res.quota) startCooldown(healthName("gemini"), res.retryAfterMs);
