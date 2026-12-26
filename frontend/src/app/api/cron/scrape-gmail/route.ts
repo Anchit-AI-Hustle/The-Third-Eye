@@ -19,6 +19,7 @@ export async function GET(req: NextRequest) {
   const sb = getDb();
   if (!sb) return Response.json({ error: "Database not configured" }, { status: 501 });
 
+  const started = Date.now();
   const music = await dispatchDaily(sb);
   const users = await connectedGoogleUsers(sb);
   const summary: Record<string, unknown> = {};
@@ -29,5 +30,14 @@ export async function GET(req: NextRequest) {
       summary[email] = { error: e instanceof Error ? e.message : String(e) };
     }
   }
+  // The scan used to leave no record at all, so a fire cut off before it looked the
+  // same as one that found nothing, and its share of the invocation was unmeasurable.
+  const failed = Object.values(summary).some((v) => v && typeof v === "object" && "error" in (v as Record<string, unknown>));
+  await sb.from("cron_runs").insert({
+    job: "scrape-gmail",
+    ok: !failed,
+    ms: Date.now() - started,
+    detail: JSON.stringify({ users: users.length, music, summary }).slice(0, 500),
+  });
   return Response.json({ users: users.length, summary, music });
 }
