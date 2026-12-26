@@ -22,21 +22,26 @@ import openNextWorker from "./.open-next/worker.js";
 // now runs the jobs that fit in it, so a fire that overruns loses nothing else.
 // Three triggers is what this Worker has, so each one carries a group that fits
 // in a single invocation. The reminder sweep needs the frequent slot: a reminder
-// set for 3pm waiting for the next day's sweep is not a reminder. Autopilot can
-// run for up to fifty seconds on its own, so it shares the late slot with the
-// Gmail scan and nothing else.
+// set for 3pm waiting for the next day's sweep is not a reminder. The autopilot
+// can run for up to fifty seconds on its own, so it gets the late slot to itself:
+// anything in front of it spends the invocation it needs, which is how the
+// 02:15 fire lost its autopilot before this. The Gmail scan moved to the earlier
+// slot, next to the digest and the probe it has to share a budget with.
 const PLANS: Record<string, readonly string[]> = {
   // Every quarter hour: nothing but the due reminders.
   "*/15 * * * *": ["/api/cron/dispatch?job=reminders"],
-  // 02:15 UTC: the digest, which is the heaviest single job, plus the cheap ones.
+  // 02:15 UTC: the digest, which is the heaviest single job, the cheap ones, and
+  // the Gmail scan. If the scan's measured cost pushes this over, music moves
+  // out - a duplicated dispatch is the cheapest thing here to lose.
   "15 2 * * *": [
     "/api/cron/dispatch?job=digest",
     "/api/cron/dispatch?job=providers",
     "/api/cron/dispatch?job=features",
     "/api/cron/dispatch?job=music",
+    "/api/cron/scrape-gmail",
   ],
-  // 02:45 UTC: the Gmail scan and the task autopilot, which needs the room.
-  "45 2 * * *": ["/api/cron/scrape-gmail", "/api/cron/autopilot"],
+  // 02:45 UTC: the task autopilot, alone, because its own budget is fifty seconds.
+  "45 2 * * *": ["/api/cron/autopilot"],
 };
 
 // A trigger we do not recognise still gets everything, in the cheap-first order.
