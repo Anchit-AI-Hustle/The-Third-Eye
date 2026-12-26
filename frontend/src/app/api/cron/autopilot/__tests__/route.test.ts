@@ -16,7 +16,7 @@ function from(table: string) {
     in: (c: string, v: unknown[]) => { filters.push((r) => v.includes(r[c])); return q; },
     is: (c: string, v: unknown) => { filters.push((r) => (r[c] ?? null) === v); return q; },
     update: (p: Row) => { patch = p; return q; },
-    insert: async (r: Row) => { tables[table].push({ ...r }); return { data: null, error: null }; },
+    insert: async (r: Row) => { (tables[table] ??= []).push({ ...r }); return { data: null, error: null }; },
     then: (res: (v: unknown) => unknown) => res({ data: apply(), error: null }),
   };
   return q;
@@ -37,6 +37,7 @@ beforeEach(() => {
   tables = {
     gateway_tokens: [],
     knowledge_docs: [],
+    cron_runs: [],
     tasks: [
       { user_id: "a@x.test", id: "t-low", title: "Tidy desk", priority: "low", status: "todo", autopilot_status: null },
       { user_id: "a@x.test", id: "t-urgent", title: "Draft the board update", priority: "urgent", due_date: "2026-10-01", status: "todo", autopilot_status: null },
@@ -90,6 +91,8 @@ describe("/api/cron/autopilot", () => {
     expect(body).toMatchObject({ worked: [], waiting: expect.any(String) });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(tables.tasks.find((t) => t.id === "t-urgent")!.autopilot_status).toBeNull();
+    // The fire still leaves a record: without one it looks like a trigger that never ran.
+    expect(tables.cron_runs).toEqual([expect.objectContaining({ job: "autopilot", ok: false, detail: "no provider free; took no task" })]);
   });
 
   it("stops the batch loop when a run hits a provider outage, and leaves the task due", async () => {
@@ -131,5 +134,20 @@ describe("/api/cron/autopilot", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(body.worked).toEqual([{ id: "t-urgent", status: "waiting" }]);
     expect(tables.tasks.find((t) => t.id === "t-low")!.autopilot_status).toBeNull();
+  });
+
+  it("records a fire that found nothing due, so an idle day is distinguishable from a dead trigger", async () => {
+    tables.tasks = [];
+    const body = await (await call()).json();
+    expect(body.worked).toEqual([]);
+    expect(tables.cron_runs).toEqual([expect.objectContaining({ job: "autopilot", ok: true, detail: "nothing due; took no task" })]);
+  });
+
+  it("records what it worked when the batch ran", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(sse([["done", { sideEffects: [], checklist: [{ id: "1", title: "Do", status: "done", evidence: "ok" }] }]]))));
+    await call();
+    const row = tables.cron_runs[0];
+    expect(row).toMatchObject({ job: "autopilot", ok: true });
+    expect(String(row.detail)).toContain("t-urgent");
   });
 });
