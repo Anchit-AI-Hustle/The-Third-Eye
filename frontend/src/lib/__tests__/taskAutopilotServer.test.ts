@@ -101,8 +101,8 @@ describe("a run whose tool path died", () => {
     const run = {
       text: NO_ACTION_REPLY,
       checklist: [
-        { id: "1", title: 'Send SMS "CCBLOCK 3226" to 5676732', status: "done" as const, evidence: 'SMS "CCBLOCK 3226" sent to 5676732.' },
-        { id: "2", title: "Call 1800 10 888 to block the card", status: "done" as const, evidence: "Call placed to 1800 10 888." },
+        { id: 1, title: 'Send SMS "CCBLOCK 3226" to 5676732', verify: "SMS sent", needsTool: true, status: "done" as const, evidence: 'SMS "CCBLOCK 3226" sent to 5676732.' },
+        { id: 2, title: "Call 1800 10 888 to block the card", verify: "call placed", needsTool: true, status: "done" as const, evidence: "Call placed to 1800 10 888." },
       ],
       confirms: [],
       stopReason: "end_turn",
@@ -120,7 +120,7 @@ describe("a run whose tool path died", () => {
 
   it("is not a run at all when the refusal text arrives with open steps or an approval request", async () => {
     for (const run of [
-      { text: NO_ACTION_REPLY, checklist: [{ id: "1", title: "Send the SMS", status: "open" as const }], confirms: [], stopReason: "end_turn" },
+      { text: NO_ACTION_REPLY, checklist: [{ id: 1, title: "Send the SMS", verify: "sent", needsTool: true, status: "pending" as const }], confirms: [], stopReason: "end_turn" },
       { text: NO_ACTION_REPLY, checklist: [], confirms: [{ summary: "Send the SMS" }], stopReason: "end_turn" },
     ]) {
       const { sb, writes } = fakeDb();
