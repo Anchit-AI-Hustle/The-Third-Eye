@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db";
 import { decrypt, encrypt } from "@/lib/crypto";
+import { fetchNoCrossHost } from "@/lib/redirectSafeFetch";
 
 export async function storeGithubToken(userId: string, token: string, login?: string | null): Promise<boolean> {
   if (!userId || !token) return false;
@@ -33,8 +34,8 @@ export async function revokeGithubAccess(userId: string): Promise<boolean> {
 }
 
 export async function gh(token: string, path: string, write?: { method: "POST" | "PUT"; body: unknown }): Promise<any> {
-  const res = await fetch(`https://api.github.com${path}`, {
-    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(20_000),
+  const res = await fetchNoCrossHost(`https://api.github.com${path}`, {
+    cache: "no-store", signal: AbortSignal.timeout(20_000),
     ...(write ? { method: write.method, body: JSON.stringify(write.body) } : {}),
     headers: {
       Authorization: `Bearer ${token}`,
