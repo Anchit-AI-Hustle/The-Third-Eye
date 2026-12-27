@@ -7,6 +7,7 @@
 // store here before the Studio saves a library URL.
 import type { Db } from "@/lib/db";
 import { CHUNK } from "./daily";
+import { fetchNoCrossHost } from "@/lib/redirectSafeFetch";
 
 export const MAX_STUDIO_AUDIO = 20 * 1024 * 1024;
 
@@ -60,7 +61,7 @@ export async function persistStudioRemoteAudio(
     mime = m[1] || mime;
     bytes = Buffer.from(m[2], "base64");
   } else if (isReplicateDelivery(source)) {
-    const res = await fetch(source, { redirect: "error" });
+    const res = await fetchNoCrossHost(source);
     if (!res.ok) return null;
     bytes = Buffer.from(await res.arrayBuffer());
     mime = res.headers.get("content-type")?.split(";")[0] || mime;

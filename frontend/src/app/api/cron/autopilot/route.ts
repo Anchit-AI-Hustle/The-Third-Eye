@@ -17,7 +17,10 @@ export const maxDuration = 60;
 // While no AI provider is free it works nothing and says so ("waiting"), so
 // the scheduled loop stops instead of spending tasks on an outage.
 
-const PER_RUN = 3;
+// One task per fire. The 02:45 run took 52.2s of its 50s budget on two tasks and the
+// second one died on the timeout, so three in a batch is a promise the budget cannot
+// keep. One task done properly beats three attempted, and the next fire is 24h away.
+const PER_RUN = 1;
 const RUN_MS = 50_000;
 const MIN_RUN_MS = 15_000;
 
