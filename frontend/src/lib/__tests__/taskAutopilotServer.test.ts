@@ -95,4 +95,39 @@ describe("a run whose tool path died", () => {
     await recordRun(sb, "a@b.c", task, run, []);
     expect(writes.find((w) => w.table === "tasks")!.payload).toEqual({ autopilot_status: "needs_you", autopilot_at: at });
   });
+
+  it("is not a done run when the text is the outage refusal, even with a checklist claiming work", async () => {
+    const { sb, writes } = fakeDb();
+    const run = {
+      text: NO_ACTION_REPLY,
+      checklist: [
+        { id: 1, title: 'Send SMS "CCBLOCK 3226" to 5676732', verify: "SMS sent", needsTool: true, status: "done" as const, evidence: 'SMS "CCBLOCK 3226" sent to 5676732.' },
+        { id: 2, title: "Call 1800 10 888 to block the card", verify: "call placed", needsTool: true, status: "done" as const, evidence: "Call placed to 1800 10 888." },
+      ],
+      confirms: [],
+      stopReason: "end_turn",
+    };
+    const task = { id: "t3", title: "If charge unauthorized, block card", status: "todo", autopilot_status: null, autopilot_at: null, all_updates: null };
+    const out = await recordRun(sb, "a@b.c", task, run, []);
+    expect(out.status).toBe("failed");
+    expect(out.toolsDown).toBe(true);
+    // Nothing about the claim reaches the task or its report.
+    const taskWrite = writes.find((w) => w.table === "tasks")!;
+    expect(taskWrite.payload).toEqual({ autopilot_status: null, autopilot_at: null });
+    expect(out.report).toBe(NO_ACTION_REPLY);
+    expect(out.report).not.toMatch(/sent|placed/i);
+  });
+
+  it("is not a run at all when the refusal text arrives with open steps or an approval request", async () => {
+    for (const run of [
+      { text: NO_ACTION_REPLY, checklist: [{ id: 1, title: "Send the SMS", verify: "sent", needsTool: true, status: "pending" as const }], confirms: [], stopReason: "end_turn" },
+      { text: NO_ACTION_REPLY, checklist: [], confirms: [{ summary: "Send the SMS" }], stopReason: "end_turn" },
+    ]) {
+      const { sb, writes } = fakeDb();
+      const out = await recordRun(sb, "a@b.c", { id: "t4", title: "Block the card", status: "todo", autopilot_status: null, autopilot_at: null }, run, []);
+      expect(out.toolsDown).toBe(true);
+      expect(out.report).toBe(NO_ACTION_REPLY);
+      expect(writes.find((w) => w.table === "tasks")!.payload).toEqual({ autopilot_status: null, autopilot_at: null });
+    }
+  });
 });
