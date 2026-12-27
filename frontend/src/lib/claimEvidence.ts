@@ -38,11 +38,11 @@ const CLAIMS: Claim[] = [
 ];
 
 /** Sentences in the report that claim an external action with no tool result behind it. */
-export function unsupportedClaims(text: string, results: ToolResult[] = []): string[] {
+export function unsupportedClaims(text: string, results: ToolResult[] = [], claims: Claim[] = CLAIMS): string[] {
   const sentences = String(text ?? "").split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
   const out: string[] = [];
   for (const sentence of sentences) {
-    for (const c of CLAIMS) {
+    for (const c of claims) {
       if (!c.claim.test(sentence)) continue;
       const backed = results.some((r) => toolSucceeded(r) && c.tools.test(r.name));
       if (!backed) out.push(sentence);
@@ -59,4 +59,26 @@ export function stripUnsupportedClaims(text: string, results: ToolResult[] = [])
   let kept = String(text ?? "");
   for (const sentence of dropped) kept = kept.replace(sentence, "").replace(/\n{2,}/g, "\n").trim();
   return { text: kept.trim(), dropped };
+}
+
+/**
+ * The chat boundary, deliberately narrower than the autopilot's rule: only an
+ * external action - an SMS, a call, a payment, a booking, a post, a blocked card -
+ * and only when no tool result in that turn backs it. "Created" and "saved" are
+ * left alone here on purpose: their writes have their own guard, and stripping a
+ * legitimate sentence out of a conversation costs more than the sentence removes.
+ * Deleting and closing are left out for the same reason.
+ */
+const EXTERNAL_CLAIMS: Claim[] = [
+  { claim: /\b(sent|sending)\b.{0,20}\b(sms|text|message|whatsapp|dm)\b|\b(sms|text message)\b.{0,20}\bsent\b|\btexted\b/i, tools: /sms|text|message|whatsapp|imessage|send/i },
+  { claim: /\b(called|phoned|dialed|dialled)\b|\bcall (was )?placed\b|\bplaced (a|the) call\b/i, tools: /call|phone|dial/i },
+  { claim: /\b(paid|payment|charged|transferred|checkout|purchased|ordered)\b/i, tools: /pay|purchase|order|checkout|book|transfer|card/i },
+  { claim: /\b(sent|sending)\b.{0,20}\bemail\b|\bemailed\b/i, tools: /email|gmail|send/i },
+  { claim: /\b(booked|reserved)\b/i, tools: /book|reserv|calendar|appointment/i },
+  { claim: /\b(posted|published|shared)\b/i, tools: /post|publish|share|slack|github|drive/i },
+  { claim: /\b(blocked|unblocked|froze|frozen|cancell?ed)\b/i, tools: /block|card|bank|cancel/i },
+];
+
+export function unbackedExternalClaims(text: string, results: ToolResult[] = []): string[] {
+  return unsupportedClaims(text, results, EXTERNAL_CLAIMS);
 }
