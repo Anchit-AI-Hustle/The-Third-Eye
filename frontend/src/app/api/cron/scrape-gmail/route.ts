@@ -18,6 +18,10 @@ export async function GET(req: NextRequest) {
   if (!sb) return Response.json({ error: "Database not configured" }, { status: 501 });
 
   const started = Date.now();
+  // The row goes in before the work, not after it: an invocation that is killed
+  // mid-scan leaves this row saying "started" and nothing else, which is the only
+  // way to tell a cut-off scan from one that ran and found nothing.
+  const { data: row } = await sb.from("cron_runs").insert({ job: "scrape-gmail", ok: false, ms: 0, detail: "started" }).select("id").maybeSingle();
   const users = await connectedGoogleUsers(sb);
   const summary: Record<string, unknown> = {};
   for (const email of users) {
@@ -30,11 +34,12 @@ export async function GET(req: NextRequest) {
   // The scan used to leave no record at all, so a fire cut off before it looked the
   // same as one that found nothing, and its share of the invocation was unmeasurable.
   const failed = Object.values(summary).some((v) => v && typeof v === "object" && "error" in (v as Record<string, unknown>));
-  await sb.from("cron_runs").insert({
-    job: "scrape-gmail",
-    ok: !failed,
-    ms: Date.now() - started,
-    detail: JSON.stringify({ users: users.length, summary }).slice(0, 500),
-  });
+  if (row?.id) {
+    await sb.from("cron_runs").update({
+      ok: !failed,
+      ms: Date.now() - started,
+      detail: JSON.stringify({ users: users.length, summary }).slice(0, 500),
+    }).eq("id", row.id);
+  }
   return Response.json({ users: users.length, summary });
 }

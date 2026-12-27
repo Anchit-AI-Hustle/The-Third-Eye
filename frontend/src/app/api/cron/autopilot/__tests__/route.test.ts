@@ -65,13 +65,14 @@ describe("/api/cron/autopilot", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const body = await (await call()).json();
-    expect(body.worked.map((w: Row) => w.id)).toEqual(["t-urgent", "t-low"]);
+    // One task per fire: the batch budget only covers a single run.
+    expect(body.worked.map((w: Row) => w.id)).toEqual(["t-urgent"]);
     expect(fetchMock).toHaveBeenCalledWith("https://app.test/api/chat", expect.anything());
     const urgent = tables.tasks.find((t) => t.id === "t-urgent")!;
     expect(urgent).toMatchObject({ status: "done", autopilot_status: "done" });
     expect(urgent.all_updates).toMatch(/Done by JARVIS/);
     expect(tables.tasks.find((t) => t.id === "t-needs")!.autopilot_status).toBe("needs_you");
-    expect(tables.gateway_tokens).toHaveLength(2);
+    expect(tables.gateway_tokens).toHaveLength(1);
     expect(tables.gateway_tokens.every((t) => t.revoked_at && t.scopes.join() === "chat" && !("token" in t))).toBe(true);
   });
 
@@ -123,7 +124,7 @@ describe("/api/cron/autopilot", () => {
       return new Response(sse([["done", { sideEffects: [], checklist: [{ id: "1", title: "Do", status: "done", evidence: "ok" }] }]]));
     }));
     const body = await (await call()).json();
-    expect(body.worked).toHaveLength(2);
+    expect(body.worked).toHaveLength(1);
     expect(peak).toBe(1);
   });
 
