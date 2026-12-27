@@ -130,4 +130,33 @@ describe("a run whose tool path died", () => {
       expect(writes.find((w) => w.table === "tasks")!.payload).toEqual({ autopilot_status: null, autopilot_at: null });
     }
   });
+
+  it("will not report a step as done when no tool result backs what it claims", async () => {
+    const { sb } = fakeDb();
+    const run = {
+      text: "Blocked the card.",
+      checklist: [{ id: 1, title: "Call 1800 10 888 to block the card", verify: "call placed", needsTool: true, status: "done" as const, evidence: "Call placed to 1800 10 888." }],
+      confirms: [],
+      stopReason: "end_turn",
+      toolResults: [],
+    };
+    const out = await recordRun(sb, "a@b.c", { id: "t5", title: "Block the card", status: "todo", autopilot_status: null, autopilot_at: null }, run, []);
+    expect(out.status).not.toBe("done");
+    expect(out.report).not.toMatch(/Call placed|Blocked the card/);
+    expect(out.report).toMatch(/no tool result/i);
+  });
+
+  it("reports the same step when the tool result says it happened", async () => {
+    const { sb } = fakeDb();
+    const run = {
+      text: "Blocked the card.",
+      checklist: [{ id: 1, title: "Call 1800 10 888 to block the card", verify: "call placed", needsTool: true, status: "done" as const, evidence: "Call placed to 1800 10 888." }],
+      confirms: [],
+      stopReason: "end_turn",
+      toolResults: [{ name: "place_call", result: "Call placed to 1800 10 888." }],
+    };
+    const out = await recordRun(sb, "a@b.c", { id: "t6", title: "Block the card", status: "todo", autopilot_status: null, autopilot_at: null }, run, []);
+    expect(out.status).toBe("done");
+    expect(out.report).toMatch(/Call placed/);
+  });
 });

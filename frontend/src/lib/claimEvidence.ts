@@ -1,0 +1,62 @@
+// A claim only counts if a tool result backs it.
+//
+// The autopilot's report is built from what the run said, and a model can say a
+// message was sent or a card was blocked with nothing behind it. On 2026-12-27 a
+// run whose own text was the outage refusal still emitted a checklist claiming an
+// SMS and a call, and the task was marked done on it. Judging that against the
+// run's status did not catch it, so the check lives here instead: an external
+// action is only reported when a successful tool result from the same run did it.
+
+export interface ToolResult {
+  name: string;
+  result: string;
+}
+
+/** A tool result that reports trouble in its own words (the executors all do). */
+const FAILED = /failed|did not complete|was not run|not signed in|could not|couldn't|error|unavailable|declined|refused|timed out|no result/i;
+
+export function toolSucceeded(r: ToolResult): boolean {
+  return !!r.name && !FAILED.test(r.result ?? "");
+}
+
+interface Claim {
+  /** How a report says the action happened. */
+  claim: RegExp;
+  /** Tools that could have done it. */
+  tools: RegExp;
+}
+
+const CLAIMS: Claim[] = [
+  { claim: /\b(sent|sending)\b.{0,20}\b(sms|text|message|whatsapp|dm)\b|\b(sms|text message)\b.{0,20}\bsent\b|\btexted\b/i, tools: /sms|text|message|whatsapp|imessage|send/i },
+  { claim: /\b(called|phoned|dialed|dialled)\b|\bcall (was )?placed\b|\bplaced (a|the) call\b/i, tools: /call|phone|dial/i },
+  { claim: /\b(paid|payment|charged|transferred|checkout|purchased|ordered)\b/i, tools: /pay|purchase|order|checkout|book|transfer|card/i },
+  { claim: /\b(sent|sending)\b.{0,20}\bemail\b|\bemailed\b/i, tools: /email|gmail|send/i },
+  { claim: /\b(booked|reserved)\b/i, tools: /book|reserv|calendar|appointment/i },
+  { claim: /\b(posted|published|shared)\b/i, tools: /post|publish|share|slack|github|drive/i },
+  // State changes on an account or a card, the shape the Dec 27 false done took.
+  { claim: /\b(blocked|unblocked|froze|frozen|cancell?ed|closed|deleted|removed)\b/i, tools: /block|card|bank|cancel|close|delete|remove/i },
+];
+
+/** Sentences in the report that claim an external action with no tool result behind it. */
+export function unsupportedClaims(text: string, results: ToolResult[] = []): string[] {
+  const sentences = String(text ?? "").split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const sentence of sentences) {
+    for (const c of CLAIMS) {
+      if (!c.claim.test(sentence)) continue;
+      const backed = results.some((r) => toolSucceeded(r) && c.tools.test(r.name));
+      if (!backed) out.push(sentence);
+      break;
+    }
+  }
+  return out;
+}
+
+/** The report without the sentences nothing backs, and what was dropped. */
+export function stripUnsupportedClaims(text: string, results: ToolResult[] = []): { text: string; dropped: string[] } {
+  const dropped = unsupportedClaims(text, results);
+  if (!dropped.length) return { text, dropped };
+  let kept = String(text ?? "");
+  for (const sentence of dropped) kept = kept.replace(sentence, "").replace(/\n{2,}/g, "\n").trim();
+  return { text: kept.trim(), dropped };
+}

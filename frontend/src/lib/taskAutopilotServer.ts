@@ -4,6 +4,7 @@ import { askInChat } from "@/lib/askInChat";
 import { applySideEffects } from "@/lib/whatsapp";
 import { judgeRun, NO_PROVIDER, STALE_MS, type AutopilotRun, type AutopilotStatus, type AutopilotTask } from "@/lib/taskAutopilot";
 import { NO_ACTION_REPLY } from "@/lib/actionClaims";
+import { stripUnsupportedClaims, unsupportedClaims } from "@/lib/claimEvidence";
 
 // Claiming a task and recording a run's outcome, shared by the browser path
 // (/api/tasks/autopilot) and the scheduled server run (/api/cron/autopilot).
@@ -26,13 +27,26 @@ export async function claimTask(sb: Db, email: string, task: TaskRow): Promise<A
 
 export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string; followUpFailures: string[]; toolsDown?: boolean }> {
   const now = new Date().toISOString();
-  const { status, report } = judgeRun({
-    text: String(run.text ?? ""),
-    checklist: Array.isArray(run.checklist) ? run.checklist : [],
+  // An external action is only reported when a tool result from this run did it.
+  // The status the run judged itself is not evidence, and neither is a checklist.
+  const toolResults = run.toolResults ?? [];
+  const { text: backedText, dropped } = stripUnsupportedClaims(String(run.text ?? ""), toolResults);
+  const steps = (Array.isArray(run.checklist) ? run.checklist : []).map((step) =>
+    step.status === "done" && unsupportedClaims(`${step.title} ${step.evidence ?? ""}`, toolResults).length
+      ? { ...step, status: "pending" as const, note: "no tool result backs this step" }
+      : step,
+  );
+  const judged = judgeRun({
+    text: backedText,
+    checklist: steps,
     confirms: Array.isArray(run.confirms) ? run.confirms : [],
     stopReason: run.stopReason,
     error: run.error,
   });
+  const { status } = judged;
+  const report = dropped.length
+    ? `${judged.report}\n\nNot reported as done: ${dropped.length} claim${dropped.length === 1 ? "" : "s"} had no tool result behind ${dropped.length === 1 ? "it" : "them"}, so ${dropped.length === 1 ? "it is" : "they are"} not repeated here.`
+    : judged.report;
   // A run whose tool path died did no work. Annotating the task for that turns his
   // list into a log of our outages: the status changed, a line appeared, and he is
   // left with a task that looks half-done and a failure he did not cause. Leave the

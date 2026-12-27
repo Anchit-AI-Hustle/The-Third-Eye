@@ -30,6 +30,8 @@ export interface AutopilotRun {
   text: string;
   checklist: Step[];
   confirms: { summary: string }[];
+  /** What the tools actually returned in this run, so a claim can be checked against them. */
+  toolResults?: { name: string; result: string }[];
   links?: { label: string; url: string }[];
   stopReason?: string;
   error?: string;
@@ -93,7 +95,7 @@ export interface ChatTarget { url: string; headers?: Record<string, string>; tim
 
 /** One autopilot turn through /api/chat as the given agent, read off its event stream. Each call is its own conversation. */
 export async function runThroughChat(task: AutopilotTask, agent?: { id: string; name: string; personality: string }, target?: ChatTarget): Promise<{ run: AutopilotRun; effects: Effect[] }> {
-  const run: AutopilotRun = { text: "", checklist: [], confirms: [], links: [] };
+  const run: AutopilotRun = { text: "", checklist: [], confirms: [], links: [], toolResults: [] };
   let effects: Effect[] = [];
   try {
     const res = await fetch(target?.url ?? "/api/chat", {
@@ -115,6 +117,7 @@ export async function runThroughChat(task: AutopilotTask, agent?: { id: string; 
       if (!event || !raw) continue;
       const data = JSON.parse(raw);
       if (event === "text") run.text += data.text ?? "";
+      else if (event === "toolResult") run.toolResults!.push({ name: String(data.name ?? ""), result: String(data.result ?? "") });
       else if (event === "checklist" && Array.isArray(data.steps)) run.checklist = data.steps;
       else if (event === "confirm") run.confirms.push({ summary: String(data.summary ?? data.tool) });
       else if (event === "error" && data.code === "no_provider") run.stopReason = "no_provider";

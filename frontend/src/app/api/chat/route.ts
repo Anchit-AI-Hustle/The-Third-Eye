@@ -2626,6 +2626,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             }
 
             const toolResults = await execute(functionCalls);
+            // The result, not just the call: the autopilot refuses to report an
+            // action unless a tool result from this run says it happened.
+            toolResults.forEach((tr, i) => send("toolResult", { name: functionCalls[i]?.name ?? "", result: String(tr.result ?? "").slice(0, 400) }));
 
             const toolResponseParts: Part[] = toolResults.map((tr, i) => {
               if (tr.sideEffect) {
@@ -2755,6 +2758,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
               for (const c of calls) send("tool", { name: c.name, input: c.args });
 
               const results = await execute(calls);
+              results.forEach((tr, i) => send("toolResult", { name: calls[i]?.name ?? "", result: String(tr.result ?? "").slice(0, 400) }));
               results.forEach((tr, i) => {
                 if (tr.sideEffect) {
                   if (tr.sideEffect.type === "batch" && Array.isArray(tr.sideEffect.data)) sideEffects.push(...tr.sideEffect.data);
