@@ -60,6 +60,7 @@ import { refundCredits, spendCredits } from "@/lib/credits";
 import { applyEffects } from "@/lib/nativeClient";
 import { DAYLOG_KEY, LOG_KINDS, activityBrief, addEntry, isLogKind, mergeLogs, summarize } from "@/lib/dailyLife";
 import { encodeMailHeader } from "@/lib/google/api";
+import { unbackedExternalClaims } from "@/lib/claimEvidence";
 
 export const runtime = "nodejs";
 // Fluid compute lets Hobby run 300s; a long tool sweep (twenty GitHub calls)
@@ -2450,13 +2451,23 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
     cancel() { cancelled = true; },
     async start(controller) {
       const encoder = new TextEncoder();
+      // What the reply actually said, so the turn can be checked against the tool
+      // results before it closes. Text only: tool chatter is not a claim.
+      let replyText = "";
       const send = (event: string, data: any) => {
+        if (event === "text" && typeof data?.text === "string") replyText += data.text;
         if (cancelled) return;
         controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
       };
       // A native app gets its record changes written here and told which landed;
       // the website writes them itself.
       const done = async (data: { sideEffects?: { type: string; data: any }[] } & Record<string, unknown>) => {
+        // A sentence claiming an external action no tool result backs is corrected
+        // once, at the end, rather than holding the whole answer back: the reply has
+        // already streamed, so this names the correction instead of editing it away.
+        if (unbackedExternalClaims(replyText, toolResults).length) {
+          send("text", { text: "\n\nCorrection: part of that answer described an action the tools did not confirm, so it did not happen. I have not repeated it." });
+        }
         const db = getDb();
         if (native && db && email && data.sideEffects?.length) data.applied = await applyEffects(db, email, data.sideEffects);
         send("done", data);

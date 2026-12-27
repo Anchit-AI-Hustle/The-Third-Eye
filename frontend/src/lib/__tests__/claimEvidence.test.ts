@@ -36,3 +36,22 @@ describe("a claim needs a tool result", () => {
     expect(out.text).toBe("The account page says the card is active.");
   });
 });
+
+describe("the chat boundary", () => {
+  it("flags an external action with nothing behind it", async () => {
+    const { unbackedExternalClaims } = await import("@/lib/claimEvidence");
+    expect(unbackedExternalClaims("I sent the SMS to your bank.", [])).toHaveLength(1);
+    expect(unbackedExternalClaims("The card is blocked now.", [])).toHaveLength(1);
+  });
+
+  it("leaves ordinary work alone, because those writes have their own guard", async () => {
+    const { unbackedExternalClaims } = await import("@/lib/claimEvidence");
+    expect(unbackedExternalClaims("I created a task for it and saved the note.", [])).toEqual([]);
+    expect(unbackedExternalClaims("I deleted the duplicate and closed the thread.", [])).toEqual([]);
+  });
+
+  it("keeps the claim when a tool result in the turn backs it", async () => {
+    const { unbackedExternalClaims } = await import("@/lib/claimEvidence");
+    expect(unbackedExternalClaims("I called the bank.", [{ name: "place_call", result: "Call placed." }])).toEqual([]);
+  });
+});
