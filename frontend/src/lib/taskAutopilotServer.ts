@@ -37,7 +37,12 @@ export async function recordRun(sb: Db, email: string, task: TaskRow, run: Autop
   // list into a log of our outages: the status changed, a line appeared, and he is
   // left with a task that looks half-done and a failure he did not cause. Leave the
   // task exactly as it was found and put the failure in the run's own record.
-  const toolsDown = status !== "done" && effects.length === 0 && String(run.text ?? "").includes(NO_ACTION_REPLY.slice(0, 60));
+  // The canned refusal means no tool path existed, whatever the run's own checklist
+  // claims: on 2026-12-27 a run whose text was that refusal still emitted a checklist
+  // saying an SMS was sent and a call placed, and the task was marked done on it -
+  // a false "done" telling him a card was blocked. The text decides, not the steps.
+  const refused = String(run.text ?? "").includes(NO_ACTION_REPLY.slice(0, 60));
+  const toolsDown = refused && effects.length === 0;
   if (toolsDown) {
     await sb.from("tasks").update({ autopilot_status: task.autopilot_status ?? null, autopilot_at: task.autopilot_at ?? null }).eq("user_id", email).eq("id", task.id);
     await sb.from("cron_runs").insert({
