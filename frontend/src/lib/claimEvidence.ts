@@ -33,6 +33,8 @@ const CLAIMS: Claim[] = [
   { claim: /\b(sent|sending)\b.{0,20}\bemail\b|\bemailed\b/i, tools: /email|gmail|send/i },
   { claim: /\b(booked|reserved)\b/i, tools: /book|reserv|calendar|appointment/i },
   { claim: /\b(posted|published|shared)\b/i, tools: /post|publish|share|slack|github|drive/i },
+  // State changes on an account or a card, the shape the Dec 27 false done took.
+  { claim: /\b(blocked|unblocked|froze|frozen|cancell?ed|closed|deleted|removed)\b/i, tools: /block|card|bank|cancel|close|delete|remove/i },
 ];
 
 /** Sentences in the report that claim an external action with no tool result behind it. */

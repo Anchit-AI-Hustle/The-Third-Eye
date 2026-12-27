@@ -18,6 +18,11 @@ describe("a claim needs a tool result", () => {
     expect(unsupportedClaims("I sent the SMS to 5676732.", results)).toHaveLength(1);
   });
 
+  it("treats a blocked card as a claim like any other", () => {
+    expect(unsupportedClaims("Blocked the card.", [])).toEqual(["Blocked the card."]);
+    expect(unsupportedClaims("Blocked the card.", [{ name: "block_card", result: "Card 3226 blocked." }])).toEqual([]);
+  });
+
   it("does not touch a sentence that claims nothing external", () => {
     const text = "I read the notes and drafted a plan. Nothing else to do.";
     expect(unsupportedClaims(text, [])).toEqual([]);
