@@ -28,7 +28,7 @@ interface Claim {
 
 const CLAIMS: Claim[] = [
   { claim: /\b(sent|sending)\b.{0,20}\b(sms|text|message|whatsapp|dm)\b|\b(sms|text message)\b.{0,20}\bsent\b|\btexted\b/i, tools: /sms|text|message|whatsapp|imessage|send/i },
-  { claim: /\b(called|phoned|dialed|dialled)\b|\bcall (was )?placed\b|\bplaced (a|the) call\b/i, tools: /call|phone|dial/i },
+  { claim: /\b(called|phoned|dialed|dialled)\b|\bcall (was )?(placed|initiated|started|made)\b|\bplaced (a|the) call\b|\binitiated (a|the) call\b/i, tools: /call|phone|dial/i },
   { claim: /\b(paid|payment|charged|transferred|checkout|purchased|ordered)\b/i, tools: /pay|purchase|order|checkout|book|transfer|card/i },
   { claim: /\b(sent|sending)\b.{0,20}\bemail\b|\bemailed\b/i, tools: /email|gmail|send/i },
   { claim: /\b(booked|reserved)\b/i, tools: /book|reserv|calendar|appointment/i },
@@ -71,7 +71,7 @@ export function stripUnsupportedClaims(text: string, results: ToolResult[] = [])
  */
 const EXTERNAL_CLAIMS: Claim[] = [
   { claim: /\b(sent|sending)\b.{0,20}\b(sms|text|message|whatsapp|dm)\b|\b(sms|text message)\b.{0,20}\bsent\b|\btexted\b/i, tools: /sms|text|message|whatsapp|imessage|send/i },
-  { claim: /\b(called|phoned|dialed|dialled)\b|\bcall (was )?placed\b|\bplaced (a|the) call\b/i, tools: /call|phone|dial/i },
+  { claim: /\b(called|phoned|dialed|dialled)\b|\bcall (was )?(placed|initiated|started|made)\b|\bplaced (a|the) call\b|\binitiated (a|the) call\b/i, tools: /call|phone|dial/i },
   { claim: /\b(paid|payment|charged|transferred|checkout|purchased|ordered)\b/i, tools: /pay|purchase|order|checkout|book|transfer|card/i },
   { claim: /\b(sent|sending)\b.{0,20}\bemail\b|\bemailed\b/i, tools: /email|gmail|send/i },
   { claim: /\b(booked|reserved)\b/i, tools: /book|reserv|calendar|appointment/i },
