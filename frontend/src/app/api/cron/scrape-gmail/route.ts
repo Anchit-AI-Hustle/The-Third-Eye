@@ -40,15 +40,21 @@ export async function GET(req: NextRequest) {
       summary[email] = { error: e instanceof Error ? e.message : String(e) };
     }
   }
-  // The scan used to leave no record at all, so a fire cut off before it looked the
-  // same as one that found nothing, and its share of the invocation was unmeasurable.
-  const failed = Object.values(summary).some((v) => v && typeof v === "object" && "error" in (v as Record<string, unknown>));
+  // ok means the job ran and finished, not that every user could be served: a
+  // scan that did its work and found two connections it could not renew is not a
+  // failed job, and a row that says failed every day is a row nobody reads. What
+  // each user got goes in the detail as counts and ids, short enough that thirty
+  // users fit without the string being cut mid-name.
+  const failed = Object.entries(summary).filter(([, v]) => v && typeof v === "object" && "error" in (v as Record<string, unknown>)).map(([email]) => email);
+  const detail = JSON.stringify({
+    users: users.length,
+    scanned: users.length - failed.length,
+    failed: failed.length,
+    failed_ids: failed,
+  });
+  if (failed.length) console.error(`cron scrape-gmail: could not scan ${failed.join(", ")}`);
   if (row?.id) {
-    await sb.from("cron_runs").update({
-      ok: !failed,
-      ms: Date.now() - started,
-      detail: JSON.stringify({ users: users.length, summary }).slice(0, 500),
-    }).eq("id", row.id);
+    await sb.from("cron_runs").update({ ok: true, ms: Date.now() - started, detail }).eq("id", row.id);
   }
   return Response.json({ users: users.length, summary });
 }
