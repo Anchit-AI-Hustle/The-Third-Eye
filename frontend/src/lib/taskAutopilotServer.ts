@@ -4,7 +4,7 @@ import { askInChat } from "@/lib/askInChat";
 import { applySideEffects } from "@/lib/whatsapp";
 import { judgeRun, NO_PROVIDER, STALE_MS, type AutopilotRun, type AutopilotStatus, type AutopilotTask } from "@/lib/taskAutopilot";
 import { NO_ACTION_REPLY } from "@/lib/actionClaims";
-import { stripUnsupportedClaims, unsupportedClaims } from "@/lib/claimEvidence";
+import { dropSentencesContaining, stripUnsupportedClaims, toolSucceeded, unsupportedClaims } from "@/lib/claimEvidence";
 
 // Claiming a task and recording a run's outcome, shared by the browser path
 // (/api/tasks/autopilot) and the scheduled server run (/api/cron/autopilot).
@@ -30,7 +30,12 @@ export async function recordRun(sb: Db, email: string, task: TaskRow, run: Autop
   // An external action is only reported when a tool result from this run did it.
   // The status the run judged itself is not evidence, and neither is a checklist.
   const toolResults = run.toolResults ?? [];
-  const { text: backedText, dropped } = stripUnsupportedClaims(String(run.text ?? ""), toolResults);
+  // A tool that did run in this turn makes the chat's "nothing was created or
+  // changed" fallback line stale, and leaving it in produced a report that denied
+  // and claimed the same action. With no successful tool result the line stands.
+  const rawText = String(run.text ?? "");
+  const text = toolResults.some(toolSucceeded) ? dropSentencesContaining(rawText, NO_ACTION_REPLY) : rawText;
+  const { text: backedText, dropped } = stripUnsupportedClaims(text, toolResults);
   const steps = (Array.isArray(run.checklist) ? run.checklist : []).map((step) =>
     step.status === "done" && unsupportedClaims(`${step.title} ${step.evidence ?? ""}`, toolResults).length
       ? { ...step, status: "pending" as const, note: "no tool result backs this step" }
