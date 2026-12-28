@@ -55,3 +55,13 @@ describe("the chat boundary", () => {
     expect(unbackedExternalClaims("I called the bank.", [{ name: "place_call", result: "Call placed." }])).toEqual([]);
   });
 });
+
+describe("the fallback refusal line", () => {
+  it("goes when a tool in the same turn succeeded, and stays when none did", async () => {
+    const { dropSentencesContaining } = await import("@/lib/claimEvidence");
+    const { NO_ACTION_REPLY } = await import("@/lib/actionClaims");
+    const text = `${NO_ACTION_REPLY} Call initiated to 1800 10 888.`;
+    expect(dropSentencesContaining(text, NO_ACTION_REPLY)).toBe("Call initiated to 1800 10 888.");
+    expect(dropSentencesContaining("I drafted the plan.", NO_ACTION_REPLY)).toBe("I drafted the plan.");
+  });
+});

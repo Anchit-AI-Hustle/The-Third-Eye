@@ -159,4 +159,18 @@ describe("a run whose tool path died", () => {
     expect(out.status).toBe("done");
     expect(out.report).toMatch(/Call placed/);
   });
+
+  it("drops the stale refusal line when a tool in the turn actually ran", async () => {
+    const { sb } = fakeDb();
+    const run = {
+      text: `${NO_ACTION_REPLY} Call initiated to 1800 10 888.`,
+      checklist: [{ id: 1, title: "Call 1800 10 888 to block the card", verify: "call initiated", needsTool: true, status: "done" as const, evidence: "Call initiated to 1800 10 888." }],
+      confirms: [],
+      stopReason: "fallback",
+      toolResults: [{ name: "place_call", result: "Call initiated to 1800 10 888." }],
+    };
+    const out = await recordRun(sb, "a@b.c", { id: "t7", title: "Block the card", status: "todo", autopilot_status: null, autopilot_at: null }, run, []);
+    expect(out.report).not.toMatch(/nothing was created or changed/);
+    expect(out.report).toMatch(/Call initiated/);
+  });
 });

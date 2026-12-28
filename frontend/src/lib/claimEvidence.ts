@@ -82,3 +82,26 @@ const EXTERNAL_CLAIMS: Claim[] = [
 export function unbackedExternalClaims(text: string, results: ToolResult[] = []): string[] {
   return unsupportedClaims(text, results, EXTERNAL_CLAIMS);
 }
+
+/**
+ * Drops the sentences that carry a given phrase. The chat emits its "tools are
+ * down, nothing was created or changed" line when it falls back to a text-only
+ * model, and that fallback can happen after an earlier tool in the same turn did
+ * run - on 2026-12-28 a report carried both that line and a verified call in the
+ * same breath. When a tool result from the run succeeded, the line is stale and
+ * goes; when nothing succeeded it stays, and the run counts as having done nothing.
+ */
+export function dropSentencesContaining(text: string, phrase: string): string {
+  const full = phrase.trim();
+  if (!full) return text;
+  // The refusal is two sentences, so the whole phrase goes first; the second pass
+  // catches a variant that only carries its opening words.
+  const head = full.slice(0, 40);
+  return String(text ?? "")
+    .split(full).join(" ")
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((sentence) => !sentence.includes(head))
+    .join(" ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
