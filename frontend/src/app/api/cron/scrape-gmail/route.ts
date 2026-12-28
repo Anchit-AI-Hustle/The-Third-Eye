@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
 import { scrapeGmailForUser } from "@/lib/ingest";
 import { cronAuthorized, connectedGoogleUsers } from "@/lib/cron";
+import { ensureKeyProbe, probeState } from "@/lib/keyProbe";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -46,15 +47,20 @@ export async function GET(req: NextRequest) {
   // each user got goes in the detail as counts and ids, short enough that thirty
   // users fit without the string being cut mid-name.
   const failed = Object.entries(summary).filter(([, v]) => v && typeof v === "object" && "error" in (v as Record<string, unknown>)).map(([email]) => email);
+  // A key rotation announces itself here on the next fire: the probe written at
+  // deploy stops decrypting, or starts decrypting under a different candidate.
+  const key = probeState(await ensureKeyProbe(sb));
+  if (key && !key.decrypts) console.error("cron scrape-gmail: the key probe no longer decrypts - the encryption key changed");
   const detail = JSON.stringify({
     users: users.length,
     scanned: users.length - failed.length,
     failed: failed.length,
     failed_ids: failed,
+    key: key ? { decrypts: key.decrypts, index: key.index, tokenKeySet: key.tokenKeySet } : "unavailable",
   });
   if (failed.length) console.error(`cron scrape-gmail: could not scan ${failed.join(", ")}`);
   if (row?.id) {
-    await sb.from("cron_runs").update({ ok: true, ms: Date.now() - started, detail }).eq("id", row.id);
+    await sb.from("cron_runs").update({ ok: key ? key.decrypts : true, ms: Date.now() - started, detail }).eq("id", row.id);
   }
   return Response.json({ users: users.length, summary });
 }
