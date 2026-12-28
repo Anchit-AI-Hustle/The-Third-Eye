@@ -13,7 +13,7 @@ export interface ToolResult {
 }
 
 /** A tool result that reports trouble in its own words (the executors all do). */
-const FAILED = /failed|did not complete|was not run|not signed in|could not|couldn't|error|unavailable|declined|refused|timed out|no result/i;
+const FAILED = /failed|did not complete|was not run|not signed in|could not|couldn't|error|unavailable|declined|refused|timed out|no result|awaiting their approval|proposed to the user for confirmation|do not claim it is done/i;
 
 export function toolSucceeded(r: ToolResult): boolean {
   return !!r.name && !FAILED.test(r.result ?? "");

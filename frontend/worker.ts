@@ -28,8 +28,10 @@ import openNextWorker from "./.open-next/worker.js";
 // 02:15 fire lost its autopilot before this. The Gmail scan moved to the earlier
 // slot, next to the digest and the probe it has to share a budget with.
 const PLANS: Record<string, readonly string[]> = {
-  // Every quarter hour: nothing but the due reminders.
-  "*/15 * * * *": ["/api/cron/dispatch?job=reminders"],
+  // Every quarter hour: the due reminders, and the Gmail scan on its three-hourly
+  // boundary. The scan was the one job that kept being killed mid-run, because it
+  // started after everything else had spent the invocation; here it starts first.
+  "*/15 * * * *": ["/api/cron/dispatch?job=reminders", "/api/cron/scrape-gmail"],
   // 02:15 UTC: the digest, which is the heaviest single job, the cheap ones, and
   // the Gmail scan. If the scan's measured cost pushes this over, music moves
   // out - a duplicated dispatch is the cheapest thing here to lose.
@@ -38,7 +40,6 @@ const PLANS: Record<string, readonly string[]> = {
     "/api/cron/dispatch?job=providers",
     "/api/cron/dispatch?job=features",
     "/api/cron/dispatch?job=music",
-    "/api/cron/scrape-gmail",
   ],
   // 02:45 UTC: the task autopilot, alone, because its own budget is fifty seconds.
   "45 2 * * *": ["/api/cron/autopilot"],
@@ -66,7 +67,10 @@ export default {
       const started = Date.now();
       try {
         const res = await openNextWorker.fetch(
-          new Request(`https://the-third-eye.internal${path}`, { headers: { "x-te-scheduled": "1" } }),
+          new Request(`https://the-third-eye.internal${path}`, {
+            // Which trigger this is, so a job can place itself in the right slot.
+            headers: { "x-te-scheduled": "1", "x-te-cron": controller.cron ?? "" },
+          }),
           env,
           ctx,
         );

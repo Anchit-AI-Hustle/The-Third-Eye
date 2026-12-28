@@ -245,7 +245,9 @@ async function withLiveModel<T extends { ok: boolean; status?: number }>(
     const err = "err" in res ? String((res as { err?: unknown }).err ?? "") : "";
     const retired = isRetiredModel(status, err);
     if (tooLargeLimit(status, err) !== null) break;
-    if (!retired && (status !== 429 || classifyFailure(status, err)?.status === "credit")) break;
+    // A 503 is a provider that is not serving right now, so the next model gets the
+    // turn the same way it does after a 429. Bench it for the retry window, not for good.
+    if (!retired && status !== 503 && (status !== 429 || classifyFailure(status, err)?.status === "credit")) break;
     const next = await servedModel(provider, base, key, tried);
     if (!next) break;
     if (retired) liveModels.set(provider, next);

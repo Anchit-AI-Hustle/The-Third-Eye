@@ -65,3 +65,12 @@ describe("the fallback refusal line", () => {
     expect(dropSentencesContaining("I drafted the plan.", NO_ACTION_REPLY)).toBe("I drafted the plan.");
   });
 });
+
+describe("a prepared intent is not a completed action", () => {
+  it("does not treat the confirm-card result as backing", async () => {
+    const { toolSucceeded, unsupportedClaims } = await import("@/lib/claimEvidence");
+    const proposed = { name: "make_call", result: "Proposed to the user for confirmation: Call 1800 10 888. Awaiting their approval - do not claim it is done." };
+    expect(toolSucceeded(proposed)).toBe(false);
+    expect(unsupportedClaims("Call initiated to 1800 10 888.", [proposed])).toHaveLength(1);
+  });
+});

@@ -173,4 +173,18 @@ describe("a run whose tool path died", () => {
     expect(out.report).not.toMatch(/nothing was created or changed/);
     expect(out.report).toMatch(/Call initiated/);
   });
+
+  it("does not report a call as verified when the tool only proposed it to the user", async () => {
+    const { sb } = fakeDb();
+    const run = {
+      text: "I prepared the call.",
+      checklist: [{ id: 1, title: "Call 1800 10 888 to block the card", verify: "call placed", needsTool: true, status: "done" as const, evidence: "Call initiated to 1800 10 888." }],
+      confirms: [],
+      stopReason: "end_turn",
+      toolResults: [{ name: "make_call", result: "Proposed to the user for confirmation: Call 1800 10 888. Awaiting their approval - do not claim it is done." }],
+    };
+    const out = await recordRun(sb, "a@b.c", { id: "t8", title: "Block the card", status: "todo", autopilot_status: null, autopilot_at: null }, run, []);
+    expect(out.status).not.toBe("done");
+    expect(out.report).toMatch(/no tool result backs this step/);
+  });
 });
