@@ -11,10 +11,12 @@ describe("the key probe", () => {
     expect(decryptWithIndex(cipher)).toMatchObject({ plain: "probe", index: 0 });
   });
 
-  it("falls through to the next candidate, which is what keeps old values readable", () => {
-    vi.stubEnv("TOKEN_ENCRYPTION_KEY", "old-key");
+  it("keeps old values readable when a key is added in front of them", () => {
+    // Today's shape: no TOKEN_ENCRYPTION_KEY, so NEXTAUTH_SECRET does the encrypting.
+    vi.stubEnv("TOKEN_ENCRYPTION_KEY", "");
     vi.stubEnv("NEXTAUTH_SECRET", "auth-secret");
     const cipher = encrypt("probe")!;
+    // Adding a key puts it first; the old one stays in the chain behind it.
     vi.stubEnv("TOKEN_ENCRYPTION_KEY", "new-key");
     expect(decryptWithIndex(cipher)).toMatchObject({ plain: "probe", index: 1 });
   });
