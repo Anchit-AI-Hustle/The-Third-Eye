@@ -61,7 +61,9 @@ export async function recordRun(sb: Db, email: string, task: TaskRow, run: Autop
   // saying an SMS was sent and a call placed, and the task was marked done on it -
   // a false "done" telling him a card was blocked. The text decides, not the steps.
   const refused = String(run.text ?? "").includes(NO_ACTION_REPLY.slice(0, 60));
-  const toolsDown = refused && effects.length === 0;
+  // A tool that ran in this turn means the refusal line was the fallback talking,
+  // not the run: the run did something, so it is not a tools-down run.
+  const toolsDown = refused && effects.length === 0 && !toolResults.some(toolSucceeded);
   if (toolsDown) {
     await sb.from("tasks").update({ autopilot_status: task.autopilot_status ?? null, autopilot_at: task.autopilot_at ?? null }).eq("user_id", email).eq("id", task.id);
     await sb.from("cron_runs").insert({
