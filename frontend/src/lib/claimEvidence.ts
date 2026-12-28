@@ -92,8 +92,16 @@ export function unbackedExternalClaims(text: string, results: ToolResult[] = [])
  * goes; when nothing succeeded it stays, and the run counts as having done nothing.
  */
 export function dropSentencesContaining(text: string, phrase: string): string {
-  const needle = phrase.trim().slice(0, 60);
-  if (!needle) return text;
-  const parts = String(text ?? "").split(/(?<=[.!?])\s+|\n+/);
-  return parts.filter((p) => !p.includes(needle)).join(" ").replace(/\s{2,}/g, " ").trim();
+  const full = phrase.trim();
+  if (!full) return text;
+  // The refusal is two sentences, so the whole phrase goes first; the second pass
+  // catches a variant that only carries its opening words.
+  const head = full.slice(0, 40);
+  return String(text ?? "")
+    .split(full).join(" ")
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((sentence) => !sentence.includes(head))
+    .join(" ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
