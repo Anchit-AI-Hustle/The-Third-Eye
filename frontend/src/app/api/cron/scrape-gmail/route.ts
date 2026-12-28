@@ -17,6 +17,15 @@ export async function GET(req: NextRequest) {
   const sb = getDb();
   if (!sb) return Response.json({ error: "Database not configured" }, { status: 501 });
 
+  // The quarter-hour trigger carries this route all day; the scan itself is a
+  // three-hourly job, so it runs only on the hour that is a multiple of three.
+  const cron = req.headers.get("x-te-cron") ?? "";
+  if (cron.startsWith("*/15")) {
+    const now = new Date();
+    if (now.getUTCHours() % 3 !== 2 || now.getUTCMinutes() > 5) {
+      return Response.json({ skipped: "not the three-hourly scan slot" });
+    }
+  }
   const started = Date.now();
   // The row goes in before the work, not after it: an invocation that is killed
   // mid-scan leaves this row saying "started" and nothing else, which is the only
