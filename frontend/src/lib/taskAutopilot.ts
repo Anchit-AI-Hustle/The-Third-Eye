@@ -91,7 +91,14 @@ export function workOrder<T extends { priority?: string | null; due_date?: strin
 }
 
 /** Where to reach /api/chat: the browser's own session, or a server run with a scoped bearer token. */
-export interface ChatTarget { url: string; headers?: Record<string, string>; timezone: string; signal?: AbortSignal }
+export interface ChatTarget {
+  url: string;
+  headers?: Record<string, string>;
+  timezone: string;
+  signal?: AbortSignal;
+  /** How long this caller will wait. Passed to /api/chat so it wraps up inside it. */
+  budgetMs?: number;
+}
 
 /** One autopilot turn through /api/chat as the given agent, read off its event stream. Each call is its own conversation. */
 export async function runThroughChat(task: AutopilotTask, agent?: { id: string; name: string; personality: string }, target?: ChatTarget): Promise<{ run: AutopilotRun; effects: Effect[] }> {
@@ -104,6 +111,7 @@ export async function runThroughChat(task: AutopilotTask, agent?: { id: string; 
       signal: target?.signal,
       body: JSON.stringify({
         message: autopilotPrompt(task), history: [], timezone: target?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(target?.budgetMs ? { budgetMs: target.budgetMs } : {}),
         ...(agent ? { agentId: agent.id, agentName: agent.name, agentPersona: agent.personality } : {}),
       }),
     });
