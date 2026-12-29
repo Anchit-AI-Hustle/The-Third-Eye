@@ -71,7 +71,7 @@ export async function GET(req: NextRequest) {
   if (job === "all" || job === "reminders") await run("reminders", () => runReminders(sb));
   if (job === "all" || job === "providers") await run("providers", () => probeProviders());
   if (job === "all" || job === "digest") await run("digest", () => runDigest(sb));
-  if (job === "all" || job === "features") await run("featurePRs", () => notifyNewFeaturePRs().catch(() => 0));
+  if (job === "all" || job === "features") await run("featurePRs", () => notifyNewFeaturePRs());
   if (job === "all" || job === "music") await run("music", () => dispatchDaily(sb));
   // Its own cron entry: up to 8 model calls would crowd the 60s budget of "all".
   if (job === "chat_tasks") out.chatTasks = await syncStaleChats(sb);
