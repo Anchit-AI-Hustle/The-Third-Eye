@@ -108,6 +108,25 @@ describe("runReminders", () => {
     expect(new Date(rows[0].fire_at as string).getTime() - Date.now()).toBeLessThan(3 * 60_000);
   });
 
+  it("stops retrying after the cap and keeps the reason", async () => {
+    pushOk = false;
+    rows[0].attempts = 23; // one short of MAX_DELIVERY_ATTEMPTS
+    const { runReminders } = await import("@/lib/reminders");
+    await runReminders(sb, "me@x.com");
+    // It gave up rather than re-arming: the sweep only looks at pending rows, so
+    // the status is what stops the loop, and the reason stays for the card.
+    expect(rows[0].status).toBe("undelivered");
+    expect(rows[0].attempts).toBe(24);
+    expect(String(rows[0].last_error)).toMatch(/Google/);
+    expect(rows[0].fire_at).toBe(past);
+    // And it says so once, where a person can read it.
+    const said = logged.filter((l) => /gave up after 24 attempts/.test(String(l.detail)));
+    expect(said).toHaveLength(1);
+    // A stopped reminder is not picked up by the next sweep.
+    expect(await runReminders(sb, "me@x.com")).toMatchObject({ fired: 0 });
+    expect(rows[0].attempts).toBe(24);
+  });
+
   it("backs off further on each failed attempt, and clears on delivery", async () => {
     pushOk = false;
     const { runReminders } = await import("@/lib/reminders");

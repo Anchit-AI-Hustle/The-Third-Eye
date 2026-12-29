@@ -1,4 +1,5 @@
 import { startAssistantMedia, studioVideoLink } from "@/lib/assistantMedia";
+import { undeliveredNotice } from "@/lib/reminderNotice";
 import { replicateConfigured } from "@/lib/replicate";
 import { explicitlyRequested } from "@/lib/explicitRequest";
 import { drawSvg } from "@/lib/svgArt";
@@ -1402,15 +1403,22 @@ async function readLifeLog(ctx: RunContext, input: { date?: string; hour?: numbe
 async function listReminders(ctx: RunContext): Promise<string> {
   const sb = getDb();
   if (!sb || !ctx.email) return "Reminders need cloud sync configured.";
+  // Undelivered ones are listed too: a reminder that could not reach them and
+  // stopped trying is exactly what they need to hear about when they ask.
   const { data } = await sb
     .from("reminders")
-    .select("id, title, fire_at, recurrence")
+    .select("id, title, fire_at, recurrence, status, last_error")
     .eq("user_id", ctx.email)
-    .eq("status", "pending")
+    .in("status", ["pending", "undelivered"])
     .order("fire_at", { ascending: true });
   if (!data?.length) return "No pending reminders.";
   return data
-    .map((r) => `- ${r.title} · ${formatWhen(r.fire_at, ctx.timezone)}${r.recurrence ? ` (${r.recurrence})` : ""} (id: ${r.id})`)
+    .map((r) => {
+      if (r.status === "undelivered") {
+        return `- ${r.title} · could not reach you (${undeliveredNotice(r.last_error as string | null) ?? "delivery failed"}) · not retrying (id: ${r.id})`;
+      }
+      return `- ${r.title} · ${formatWhen(r.fire_at, ctx.timezone)}${r.recurrence ? ` (${r.recurrence})` : ""} (id: ${r.id})`;
+    })
     .join("\n");
 }
 

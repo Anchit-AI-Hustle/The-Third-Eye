@@ -12,6 +12,18 @@ export function backoffMinutes(attempts: number): number {
   return BACKOFF_MINUTES[i];
 }
 
+// A reminder nothing can deliver stops after this many attempts. The backoff
+// tops out at an hour, so this is about a day of trying - long enough to ride
+// out a provider having a bad day, short enough that a dead grant is not
+// retried for weeks. Past it the row keeps its reason and says it gave up,
+// instead of looping quietly until someone notices the attempt counter.
+export const MAX_DELIVERY_ATTEMPTS = 24;
+
+/** True once a reminder has failed this many times and should stop retrying. */
+export function deliveryGaveUp(attempts: number): boolean {
+  return Math.trunc(attempts) >= MAX_DELIVERY_ATTEMPTS;
+}
+
 /**
  * What the app tells the person about a reminder it could not deliver, in plain
  * words, or null when there is nothing to report. The reason itself comes from
