@@ -1787,6 +1787,10 @@ function convertHistory(history: Array<{ role: string; content: any }>): Content
 
 interface ChatRequest {
   message: string;
+  /** How long the caller will wait before it hangs up. The route stops starting
+   *  rounds inside it, so a long run ends with its open steps reported instead of
+   *  being cut mid-round with nothing to show. */
+  budgetMs?: number;
   /** The turn was spoken in a voice conversation and the reply will be read aloud. */
   voice?: boolean;
   attachments?: unknown;
@@ -2545,7 +2549,11 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
       };
       // Stop starting new rounds well inside maxDuration, so a long checklist
       // ends with its open steps reported instead of a stream cut mid-reply.
-      const deadline = Date.now() + (maxDuration - 15) * 1000;
+      // A caller that will hang up sooner than that says so, and its budget wins:
+      // the autopilot waits 50s, and this route used to plan for 285.
+      const ownMs = (maxDuration - 15) * 1000;
+      const askedMs = typeof body.budgetMs === "number" && Number.isFinite(body.budgetMs) ? Math.round(body.budgetMs) : ownMs;
+      const deadline = Date.now() + Math.max(10_000, Math.min(ownMs, askedMs));
 
       // Said before "done" whenever the ledger has open steps, so the closing
       // message cannot report more than was verified.
@@ -2677,7 +2685,13 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         }
 
         if (!finished) {
-          send("text", { text: `${openGap() ?? ""}\n\nI've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.` });
+          // "say continue" is for a person in the app. An unattended run has
+          // nobody to say it, and its report would carry the instruction as if
+          // it were the answer.
+          const limitLine = body.budgetMs
+            ? "I've reached the time limit for this run."
+            : `I've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.`;
+          send("text", { text: `${openGap() ?? ""}\n\n${limitLine}` });
           await done({ stop_reason: "max_steps", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
         }
         close();

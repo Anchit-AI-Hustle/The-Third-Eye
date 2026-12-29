@@ -23,6 +23,10 @@ export const maxDuration = 60;
 const PER_RUN = 1;
 const RUN_MS = 50_000;
 const MIN_RUN_MS = 15_000;
+// Told to /api/chat so it stops starting rounds in time to finish the one it is
+// in and report it. Without this the route planned for its own 285s and the run
+// was cut mid-round at 50s, losing every step it had already verified.
+const WRAP_UP_MS = 14_000;
 
 export async function GET(req: NextRequest) {
   if (!cronAuthorized(req)) return Response.json({ error: "unauthorized" }, { status: 401 });
@@ -70,6 +74,7 @@ export async function GET(req: NextRequest) {
         headers: { Authorization: `Bearer ${token}` },
         timezone: process.env.WHATSAPP_TIMEZONE || "Asia/Kolkata",
         signal: AbortSignal.timeout(deadline - Date.now()),
+        budgetMs: Math.max(MIN_RUN_MS, deadline - Date.now() - WRAP_UP_MS),
       });
       const rec = await recordRun(sb, email, task, run, effects);
       results.push({ id: task.id, status: rec.report.startsWith(NO_PROVIDER) ? "waiting" : rec.status });
