@@ -28,7 +28,9 @@ export async function GET(_req: NextRequest) {
     .select("id, title, body, fire_at, recurrence, status, attempts, last_error")
     .eq("user_id", email)
     .not("body", "is", null)
-    .in("status", ["pending", "paused"])
+    // Undelivered automations are the ones that most need showing: they stopped
+    // retrying and the only way to fix them is to be told about them.
+    .in("status", ["pending", "paused", "undelivered"])
     .order("fire_at", { ascending: true });
   if (error) {
     console.error("automations GET:", error.message);
@@ -56,7 +58,7 @@ export async function GET(_req: NextRequest) {
     action: r.body,
     fireAt: r.fire_at,
     recurrence: r.recurrence,
-    status: r.status as "pending" | "paused",
+    status: r.status as "pending" | "paused" | "undelivered",
     lastRun: lastRun.get(r.id) ?? null,
     // Why the last attempt reached nobody, so the card can say it rather than
     // showing a reminder as if it were on its way.

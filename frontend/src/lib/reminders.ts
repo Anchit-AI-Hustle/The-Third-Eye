@@ -4,10 +4,10 @@ import { refreshAccessTokenDetailed, gmailAddressFor, sendGmailDetailed } from "
 import { isEmailIdentity } from "@/lib/serverIdentity";
 import { sendPushDetailed } from "@/lib/push";
 import { notifyWhatsApp } from "@/lib/whatsapp";
-import { backoffMinutes } from "@/lib/reminderNotice";
+import { backoffMinutes, deliveryGaveUp } from "@/lib/reminderNotice";
 
 // Re-exported so callers and tests have one place to look for the reminder rules.
-export { backoffMinutes, undeliveredNotice } from "@/lib/reminderNotice";
+export { backoffMinutes, deliveryGaveUp, MAX_DELIVERY_ATTEMPTS, undeliveredNotice } from "@/lib/reminderNotice";
 
 // Cache one access token, one delivery address and, when there is no token, the
 // reason there is none - so a failed send can say why instead of just "failed".
@@ -115,11 +115,19 @@ export async function runReminders(sb: Db, userId?: string) {
       // reason, and the next try backs off instead of re-arming in ten minutes.
       if (!(emailed || pushed || whatsapped)) {
         const attempts = (Number(r.attempts) || 0) + 1;
+        // Past the cap it stops retrying. The status is what keeps the sweep
+        // away; last_error stays so the card can still say why, and a person
+        // who fixes the cause retries it from there.
+        const gaveUp = deliveryGaveUp(attempts);
         await sb.from("reminders").update({
           attempts,
           last_error: failure,
-          fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString(),
+          ...(gaveUp ? { status: "undelivered" } : { fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString() }),
         }).eq("id", r.id);
+        if (gaveUp) {
+          // Said once, where a person can find it, rather than only in a counter.
+          await logNotification(sb, r.user_id, "reminder", r.id, "email", "failed", `gave up after ${attempts} attempts: ${failure}`);
+        }
         continue;
       }
       const next = nextOccurrence(r.fire_at, r.recurrence, now);
@@ -134,7 +142,7 @@ export async function runReminders(sb: Db, userId?: string) {
       await sb.from("reminders").update({
         attempts,
         last_error: e instanceof Error ? e.message : String(e),
-        fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString(),
+        ...(deliveryGaveUp(attempts) ? { status: "undelivered" } : { fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString() }),
       }).eq("id", r.id);
     }
   }
