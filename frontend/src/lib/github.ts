@@ -15,15 +15,33 @@ export async function storeGithubToken(userId: string, token: string, login?: st
   return !error;
 }
 
-export async function getGithubAccessToken(userId: string): Promise<{ token: string; login?: string | null } | null> {
+/**
+ * The token plus, when there is none, why. A caller that only gets null cannot
+ * tell "no GitHub account is connected" from "a token this deployment cannot
+ * read", and only one of those is fixed by the owner reconnecting - so a job
+ * built on null alone reports the same nothing either way.
+ */
+export async function getGithubAccessTokenDetailed(
+  userId: string,
+): Promise<{ token: string | null; login?: string | null; reason: string | null }> {
   const sb = getDb();
-  if (!sb) return null;
-  const { data } = await sb.from("github_tokens").select("access_token_enc, login").eq("user_id", userId).maybeSingle();
-  const enc = (data as { access_token_enc?: string; login?: string | null } | null)?.access_token_enc;
-  if (!enc) return null;
-  const token = decrypt(enc);
-  if (!token) return null;
-  return { token, login: (data as { login?: string | null }).login };
+  if (!sb) return { token: null, reason: "the database is not configured" };
+  const { data, error } = await sb.from("github_tokens").select("access_token_enc, login").eq("user_id", userId).maybeSingle();
+  if (error) return { token: null, reason: `the stored GitHub connection could not be read: ${error.message}` };
+  const row = data as { access_token_enc?: string | null; login?: string | null } | null;
+  if (!row?.access_token_enc) return { token: null, reason: "no GitHub account is connected" };
+  const token = decrypt(row.access_token_enc);
+  // A decrypt that yields nothing means the token was written under a key this
+  // deployment no longer has. Nothing here recovers it; the account reconnects.
+  if (!token) {
+    return { token: null, reason: "the stored GitHub token could not be decrypted with this deployment's key - this account has to reconnect GitHub" };
+  }
+  return { token, login: row.login ?? null, reason: null };
+}
+
+export async function getGithubAccessToken(userId: string): Promise<{ token: string; login?: string | null } | null> {
+  const { token, login } = await getGithubAccessTokenDetailed(userId);
+  return token ? { token, login } : null;
 }
 
 export async function revokeGithubAccess(userId: string): Promise<boolean> {
