@@ -4,10 +4,10 @@ import { refreshAccessTokenDetailed, gmailAddressFor, sendGmailDetailed } from "
 import { isEmailIdentity } from "@/lib/serverIdentity";
 import { sendPushDetailed } from "@/lib/push";
 import { notifyWhatsApp } from "@/lib/whatsapp";
-import { backoffMinutes, deliveryGaveUp } from "@/lib/reminderNotice";
+import { deliveryGaveUp, retryAt } from "@/lib/reminderNotice";
 
 // Re-exported so callers and tests have one place to look for the reminder rules.
-export { backoffMinutes, deliveryGaveUp, MAX_DELIVERY_ATTEMPTS, undeliveredNotice } from "@/lib/reminderNotice";
+export { backoffMinutes, deliveryGaveUp, MAX_DELIVERY_ATTEMPTS, retryAt, undeliveredNotice } from "@/lib/reminderNotice";
 
 // Cache one access token, one delivery address and, when there is no token, the
 // reason there is none - so a failed send can say why instead of just "failed".
@@ -122,7 +122,7 @@ export async function runReminders(sb: Db, userId?: string) {
         await sb.from("reminders").update({
           attempts,
           last_error: failure,
-          ...(gaveUp ? { status: "undelivered" } : { fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString() }),
+          ...(gaveUp ? { status: "undelivered" } : { fire_at: retryAt(attempts) }),
         }).eq("id", r.id);
         if (gaveUp) {
           // Said once, where a person can find it, rather than only in a counter.
@@ -142,7 +142,7 @@ export async function runReminders(sb: Db, userId?: string) {
       await sb.from("reminders").update({
         attempts,
         last_error: e instanceof Error ? e.message : String(e),
-        ...(deliveryGaveUp(attempts) ? { status: "undelivered" } : { fire_at: new Date(Date.now() + backoffMinutes(attempts) * 60_000).toISOString() }),
+        ...(deliveryGaveUp(attempts) ? { status: "undelivered" } : { fire_at: retryAt(attempts) }),
       }).eq("id", r.id);
     }
   }
