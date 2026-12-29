@@ -118,11 +118,12 @@ describe("runReminders", () => {
     expect(rows[0].status).toBe("undelivered");
     expect(rows[0].attempts).toBe(24);
     expect(String(rows[0].last_error)).toMatch(/Google/);
-    expect(rows[0].fire_at).toBe(past);
     // And it says so once, where a person can read it.
     const said = logged.filter((l) => /gave up after 24 attempts/.test(String(l.detail)));
     expect(said).toHaveLength(1);
-    // A stopped reminder is not picked up by the next sweep.
+    // The status is what stops the loop, not the clock: put it back in the past
+    // and the sweep still leaves it alone.
+    rows[0].fire_at = new Date(Date.now() - 1000).toISOString();
     expect(await runReminders(sb, "me@x.com")).toMatchObject({ fired: 0 });
     expect(rows[0].attempts).toBe(24);
   });
