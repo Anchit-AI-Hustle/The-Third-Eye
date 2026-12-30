@@ -2812,7 +2812,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             break;
           }
           if (!fallbackFinished) {
-            send("text", { text: `${openGap() ?? ""}\n\nI've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.` });
+            // Same rule as the other max-steps exit: an unattended run has nobody
+            // to say "continue", and the sentence would land in its report.
+            send("text", { text: `${openGap() ?? ""}\n\n${body.budgetMs ? "I've reached the time limit for this run." : `I've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.`}` });
             await done({ stop_reason: "max_steps", model: `${usedProvider}:${usedModel}`, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
           }
           tier2Handled = true;

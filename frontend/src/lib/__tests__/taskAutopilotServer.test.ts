@@ -41,6 +41,20 @@ describe("which tasks the autopilot takes", () => {
     expect(dueForRun({ ...empty, all_updates: Array(MAX_ATTEMPTS).fill(empty.all_updates).join("\n") }, now)).toBe(false);
   });
 
+  it("continues a planned checklist that verified nothing, up to the same limit", () => {
+    // The shape a run actually produced on 2026-12-30: it planned three steps,
+    // ran out of time and verified none of them. That is the same "nothing was
+    // done" case as the other wording, so the next fire continues it - bounded,
+    // so a task that cannot fit is parked rather than looping.
+    const planned = {
+      status: "in_progress", autopilot_status: "needs_you",
+      autopilot_report: "**Checklist: 0/3 verified.** Still open: - 1. Search ... I've reached the time limit for this run.",
+      all_updates: "JARVIS worked on it; needs you: **Checklist: 0/3 verified.**",
+    };
+    expect(dueForRun(planned, now)).toBe(true);
+    expect(dueForRun({ ...planned, all_updates: Array(MAX_ATTEMPTS).fill(planned.all_updates).join("\n") }, now)).toBe(false);
+  });
+
   it("leaves tasks that need the user, finished tasks and its own follow-ups alone", () => {
     expect(dueForRun({ status: "in_progress", autopilot_status: "needs_you", autopilot_report: "Verified:\n- Draft: saved\n\nWaiting for your approval:\n- Send" }, now)).toBe(false);
     expect(dueForRun({ status: "done", autopilot_status: "done" }, now)).toBe(false);

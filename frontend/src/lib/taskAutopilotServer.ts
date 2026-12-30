@@ -136,6 +136,13 @@ export function dueForRun(task: TaskRow, now = Date.now()): boolean {
   if (task.autopilot_status == null) return true;
   if (task.autopilot_status === "running") return now - at > STALE_MS;
   if (task.autopilot_status === "failed") return report.startsWith(NO_PROVIDER) || (failedAttempts(task) < MAX_ATTEMPTS && now - at > RETRY_AFTER_MS);
-  if (task.autopilot_status === "needs_you") return report.includes("No step could be verified") && (String(task.all_updates ?? "").match(/needs you/g) ?? []).length < MAX_ATTEMPTS;
+  if (task.autopilot_status === "needs_you") {
+    // A run that verified nothing did no work, so the next fire should continue
+    // it - bounded by MAX_ATTEMPTS so a task that cannot fit is parked with its
+    // reason instead of looping. A planned checklist reports its shortfall as
+    // "Checklist: 0/3 verified", which says the same thing as the other shape.
+    const nothingDone = report.includes("No step could be verified") || /Checklist: 0\/\d+ verified/.test(report);
+    return nothingDone && (String(task.all_updates ?? "").match(/needs you/g) ?? []).length < MAX_ATTEMPTS;
+  }
   return false;
 }
