@@ -21,7 +21,11 @@ export const maxDuration = 60;
 // second one died on the timeout, so three in a batch is a promise the budget cannot
 // keep. One task done properly beats three attempted, and the next fire is 24h away.
 const PER_RUN = 1;
-const RUN_MS = 50_000;
+// How long one task may take. It was 50s by accident, and a real task spent all
+// of it planning and verified nothing (2026-12-30: 43440ms, checklist 0/3). The
+// route's own ceiling is 285s and this cron entry runs alone, so 150s is the
+// room a task actually needs to get somewhere.
+const RUN_MS = 150_000;
 const MIN_RUN_MS = 15_000;
 // Told to /api/chat so it stops starting rounds in time to finish the one it is
 // in and report it. Without this the route planned for its own 285s and the run
