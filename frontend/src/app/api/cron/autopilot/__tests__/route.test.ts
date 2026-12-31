@@ -59,6 +59,9 @@ describe("/api/cron/autopilot", () => {
       expect(live).toBe(true);
       return new Response(sse([
         ["text", { text: "Drafted it and saved it to Knowledge." }],
+        // The tick claims the draft was saved, so a write tool has to have run:
+        // an artifact claimed with nothing stored is not a verified step.
+        ["toolResult", { name: "save_knowledge", result: "Saved to Knowledge: board update (id: k1)" }],
         ["done", { sideEffects: [], checklist: [{ id: "1", title: "Draft", status: "done", evidence: "saved" }] }],
       ]));
     });

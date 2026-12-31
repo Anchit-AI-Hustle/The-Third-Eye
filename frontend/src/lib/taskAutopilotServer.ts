@@ -45,6 +45,9 @@ export async function recordRun(sb: Db, email: string, task: TaskRow, run: Autop
     text: backedText,
     checklist: steps,
     confirms: Array.isArray(run.confirms) ? run.confirms : [],
+    // Passed through so a step that says it stored something can be checked
+    // against what the tools actually returned in this run.
+    toolResults,
     stopReason: run.stopReason,
     error: run.error,
   });
