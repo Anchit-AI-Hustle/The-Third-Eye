@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { ANCHOR_REPO } from "@/lib/anchor";
 import { contentDisposition, mediaFilename } from "@/lib/mediaFile";
+import { fetchNoCrossHost } from "@/lib/redirectSafeFetch";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -50,7 +51,7 @@ export async function GET(req: NextRequest) {
     let next: URL | null = null;
     try { next = new URL(upstream.headers.get("location") ?? ""); } catch { /* refused below */ }
     if (!next || next.protocol !== "https:" || !ASSET_HOSTS.has(next.hostname)) return new Response("redirect not allowed", { status: 502 });
-    upstream = await fetch(`https://${next.hostname}${next.pathname}${next.search}`, { redirect: "error" }).catch(() => null);
+    upstream = await fetchNoCrossHost(`https://${next.hostname}${next.pathname}${next.search}`).catch(() => null);
   }
   if (!upstream?.ok || !upstream.body) return new Response("upstream error", { status: 502 });
 

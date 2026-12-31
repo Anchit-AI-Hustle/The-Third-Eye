@@ -46,3 +46,26 @@ export function decrypt(payload: string): string | null {
   }
   return null;
 }
+
+/** Which candidate key decrypted a value: 0 = TOKEN_ENCRYPTION_KEY, 1 = NEXTAUTH_SECRET, 2 = built-in fallback. */
+export function decryptWithIndex(payload: string): { plain: string | null; index: number | null } {
+  const keys = candidateKeys();
+  const [ivB64, tagB64, ctB64] = String(payload ?? "").split(".");
+  if (!ivB64 || !tagB64 || !ctB64) return { plain: null, index: null };
+  for (let i = 0; i < keys.length; i++) {
+    try {
+      const decipher = createDecipheriv("aes-256-gcm", keys[i], Buffer.from(ivB64, "base64"));
+      decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+      return { plain: Buffer.concat([decipher.update(Buffer.from(ctB64, "base64")), decipher.final()]).toString("utf8"), index: i };
+    } catch {
+      // try next candidate key
+    }
+  }
+  return { plain: null, index: null };
+}
+
+/** Which of the candidate names are present. Presence only - the values are never returned. */
+export function keyPresence(): { tokenKey: boolean; nextAuth: boolean } {
+  const has = (v?: string) => typeof v === "string" && v.trim().length > 0;
+  return { tokenKey: has(process.env.TOKEN_ENCRYPTION_KEY), nextAuth: has(process.env.NEXTAUTH_SECRET) };
+}

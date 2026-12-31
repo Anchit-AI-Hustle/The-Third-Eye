@@ -12,6 +12,40 @@ export function backoffMinutes(attempts: number): number {
   return BACKOFF_MINUTES[i];
 }
 
+// A reminder nothing can deliver stops after this many attempts. The backoff
+// tops out at an hour, so this is about a day of trying - long enough to ride
+// out a provider having a bad day, short enough that a dead grant is not
+// retried for weeks. Past it the row keeps its reason and says it gave up,
+// instead of looping quietly until someone notices the attempt counter.
+export const MAX_DELIVERY_ATTEMPTS = 24;
+
+/** True once a reminder has failed this many times and should stop retrying. */
+export function deliveryGaveUp(attempts: number): boolean {
+  return Math.trunc(attempts) >= MAX_DELIVERY_ATTEMPTS;
+}
+
+// The sweep runs at :00, :15, :30 and :45. A retry time between two sweeps
+// waits for the next one whatever it says, and one that lands a second AFTER a
+// sweep has already gone waits a full quarter hour - at the hourly step that
+// repeats, so a stuck reminder silently loses an hour each time. Observed: a
+// row set to 04:15:53.461 was skipped by the sweep that ran at 04:15:52.363.
+// So a retry is aimed at a boundary and lands just before it, where the sweep
+// at that boundary finds it due.
+export const SWEEP_MINUTES = 15;
+/** Lands this much before the boundary, so clock skew cannot miss the sweep. */
+export const SWEEP_LEAD_MS = 5_000;
+
+/** When to try a reminder again: the next sweep boundary at or after the backoff. */
+export function retryAt(attempts: number, nowMs = Date.now()): string {
+  const target = nowMs + backoffMinutes(attempts) * 60_000;
+  const step = SWEEP_MINUTES * 60_000;
+  const boundary = Math.ceil(target / step) * step;
+  const at = boundary - SWEEP_LEAD_MS;
+  // A target sitting on a boundary (or inside the lead) moves to the next one,
+  // so the retry is always in the future.
+  return new Date(at <= nowMs ? boundary + step - SWEEP_LEAD_MS : at).toISOString();
+}
+
 /**
  * What the app tells the person about a reminder it could not deliver, in plain
  * words, or null when there is nothing to report. The reason itself comes from

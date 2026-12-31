@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Workflow, Pause, Play, Trash2, AlertCircle, Loader2, Clock } from "lucide-react";
+import { Workflow, Pause, Play, Trash2, AlertCircle, Loader2, Clock, RotateCw } from "lucide-react";
 import { dataUpdate, dataDelete } from "@/lib/dataClient";
 import { undeliveredNotice } from "@/lib/reminderNotice";
 import { formatRelativeTime } from "@/lib/utils";
@@ -16,7 +16,7 @@ interface Automation {
   action: string;
   fireAt: string;
   recurrence: string | null;
-  status: "pending" | "paused";
+  status: "pending" | "paused" | "undelivered";
   lastRun: { channel: string; status: string; detail?: string | null; at: string } | null;
   lastError?: string | null;
   attempts?: number;
@@ -54,8 +54,7 @@ export function AutomationsCard() {
   }, [load]);
 
   async function togglePause(a: Automation) {
-    const next = a.status === "paused" ? "pending" : "paused";
-    setBusy(a.id);
+    const next = a.status === "paused" ? "pending" : "paused";    setBusy(a.id);
     setRows((prev) => (prev ?? []).map((r) => (r.id === a.id ? { ...r, status: next } : r)));
     const ok = await dataUpdate("reminders", a.id, { status: next });
     if (ok) {
@@ -63,6 +62,23 @@ export function AutomationsCard() {
     } else {
       setRows((prev) => (prev ?? []).map((r) => (r.id === a.id ? { ...r, status: a.status } : r)));
       setError("Couldn't save that change.");
+    }
+    setBusy(null);
+  }
+
+  // A reminder that stopped trying after too many failed deliveries is not
+  // resumed by unpausing: it needs the cause fixed and a fresh attempt count.
+  // The reset lives on its own route because /api/data only patches `status`.
+  async function retry(a: Automation) {
+    setBusy(a.id);
+    setRows((prev) => (prev ?? []).map((r) => (r.id === a.id ? { ...r, status: "pending" as const, attempts: 0, lastError: null } : r)));
+    const r = await fetch(`/api/reminders/${a.id}/retry`, { method: "POST" }).catch(() => null);
+    if (r?.ok) {
+      rescheduleOnPhone();
+      void load();
+    } else {
+      setRows((prev) => (prev ?? []).map((row) => (row.id === a.id ? a : row)));
+      setError("Couldn't retry that reminder.");
     }
     setBusy(null);
   }
@@ -114,11 +130,18 @@ export function AutomationsCard() {
                         Paused
                       </span>
                     )}
+                    {a.status === "undelivered" && (
+                      <span className="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded-badge bg-accent-red/10 text-accent-red border border-accent-red/20">
+                        Undelivered
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-text-secondary mt-0.5 truncate">{a.action}</p>
                   <div className="flex items-center gap-1.5 text-[10px] font-mono text-text-muted mt-1.5">
                     <Clock size={10} />
-                    {a.recurrence ? `${a.recurrence} · ` : ""}next {new Date(a.fireAt).toLocaleString()}
+                    {a.status === "undelivered"
+                      ? `stopped after ${a.attempts ?? 0} tries`
+                      : `${a.recurrence ? `${a.recurrence} · ` : ""}next ${new Date(a.fireAt).toLocaleString()}`}
                   </div>
                   <div className="text-[10px] font-mono mt-0.5">
                     {a.lastRun ? (
@@ -134,6 +157,17 @@ export function AutomationsCard() {
                   ) : null}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  {a.status === "undelivered" ? (
+                    <button
+                      onClick={() => void retry(a)}
+                      disabled={busy === a.id}
+                      title="Try this reminder again"
+                      aria-label={`Retry ${a.name}`}
+                      className="p-1.5 rounded-input text-text-muted hover:text-[#4FC3F7] hover:bg-[#4FC3F7]/10 transition-colors disabled:opacity-50"
+                    >
+                      {busy === a.id ? <Loader2 size={14} className="animate-spin" /> : <RotateCw size={14} />}
+                    </button>
+                  ) : (
                   <button
                     onClick={() => void togglePause(a)}
                     disabled={busy === a.id}
@@ -143,6 +177,7 @@ export function AutomationsCard() {
                   >
                     {busy === a.id ? <Loader2 size={14} className="animate-spin" /> : a.status === "paused" ? <Play size={14} /> : <Pause size={14} />}
                   </button>
+                  )}
                   <button
                     onClick={() => void remove(a)}
                     disabled={busy === a.id}
