@@ -1,6 +1,9 @@
 import type { Step } from "@/lib/checklist";
 import { clip } from "@/lib/clip";
 
+// Re-exported so the report's rules and its tests read from one place.
+export { clip };
+
 // Task autopilot: JARVIS works every new task through the assistant's own tool
 // loop. A run counts as done only when every planned step was ticked with
 // evidence and nothing is waiting for the user's approval; anything less is
