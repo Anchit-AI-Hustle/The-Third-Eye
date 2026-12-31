@@ -4,6 +4,7 @@ import { askInChat } from "@/lib/askInChat";
 import { applySideEffects } from "@/lib/whatsapp";
 import { judgeRun, NO_PROVIDER, STALE_MS, type AutopilotRun, type AutopilotStatus, type AutopilotTask } from "@/lib/taskAutopilot";
 import { NO_ACTION_REPLY } from "@/lib/actionClaims";
+import { dropSentencesContaining, stripUnsupportedClaims, toolSucceeded, unsupportedClaims } from "@/lib/claimEvidence";
 
 // Claiming a task and recording a run's outcome, shared by the browser path
 // (/api/tasks/autopilot) and the scheduled server run (/api/cron/autopilot).
@@ -26,18 +27,46 @@ export async function claimTask(sb: Db, email: string, task: TaskRow): Promise<A
 
 export async function recordRun(sb: Db, email: string, task: TaskRow, run: AutopilotRun, effects: Effect[], agentName?: string): Promise<{ status: AutopilotStatus; report: string; followUpFailures: string[]; toolsDown?: boolean }> {
   const now = new Date().toISOString();
-  const { status, report } = judgeRun({
-    text: String(run.text ?? ""),
-    checklist: Array.isArray(run.checklist) ? run.checklist : [],
+  // An external action is only reported when a tool result from this run did it.
+  // The status the run judged itself is not evidence, and neither is a checklist.
+  const toolResults = run.toolResults ?? [];
+  // A tool that did run in this turn makes the chat's "nothing was created or
+  // changed" fallback line stale, and leaving it in produced a report that denied
+  // and claimed the same action. With no successful tool result the line stands.
+  const rawText = String(run.text ?? "");
+  const text = toolResults.some(toolSucceeded) ? dropSentencesContaining(rawText, NO_ACTION_REPLY) : rawText;
+  const { text: backedText, dropped } = stripUnsupportedClaims(text, toolResults);
+  const steps = (Array.isArray(run.checklist) ? run.checklist : []).map((step) =>
+    step.status === "done" && unsupportedClaims(`${step.title} ${step.evidence ?? ""}`, toolResults).length
+      ? { ...step, status: "pending" as const, note: "no tool result backs this step" }
+      : step,
+  );
+  const judged = judgeRun({
+    text: backedText,
+    checklist: steps,
     confirms: Array.isArray(run.confirms) ? run.confirms : [],
+    // Passed through so a step that says it stored something can be checked
+    // against what the tools actually returned in this run.
+    toolResults,
     stopReason: run.stopReason,
     error: run.error,
   });
+  const { status } = judged;
+  const report = dropped.length
+    ? `${judged.report}\n\nNot reported as done: ${dropped.length} claim${dropped.length === 1 ? "" : "s"} had no tool result behind ${dropped.length === 1 ? "it" : "them"}, so ${dropped.length === 1 ? "it is" : "they are"} not repeated here.`
+    : judged.report;
   // A run whose tool path died did no work. Annotating the task for that turns his
   // list into a log of our outages: the status changed, a line appeared, and he is
   // left with a task that looks half-done and a failure he did not cause. Leave the
   // task exactly as it was found and put the failure in the run's own record.
-  const toolsDown = status !== "done" && effects.length === 0 && String(run.text ?? "").includes(NO_ACTION_REPLY.slice(0, 60));
+  // The canned refusal means no tool path existed, whatever the run's own checklist
+  // claims: on 2026-12-27 a run whose text was that refusal still emitted a checklist
+  // saying an SMS was sent and a call placed, and the task was marked done on it -
+  // a false "done" telling him a card was blocked. The text decides, not the steps.
+  const refused = String(run.text ?? "").includes(NO_ACTION_REPLY.slice(0, 60));
+  // A tool that ran in this turn means the refusal line was the fallback talking,
+  // not the run: the run did something, so it is not a tools-down run.
+  const toolsDown = refused && effects.length === 0 && !toolResults.some(toolSucceeded);
   if (toolsDown) {
     await sb.from("tasks").update({ autopilot_status: task.autopilot_status ?? null, autopilot_at: task.autopilot_at ?? null }).eq("user_id", email).eq("id", task.id);
     await sb.from("cron_runs").insert({
@@ -110,6 +139,13 @@ export function dueForRun(task: TaskRow, now = Date.now()): boolean {
   if (task.autopilot_status == null) return true;
   if (task.autopilot_status === "running") return now - at > STALE_MS;
   if (task.autopilot_status === "failed") return report.startsWith(NO_PROVIDER) || (failedAttempts(task) < MAX_ATTEMPTS && now - at > RETRY_AFTER_MS);
-  if (task.autopilot_status === "needs_you") return report.includes("No step could be verified") && (String(task.all_updates ?? "").match(/needs you/g) ?? []).length < MAX_ATTEMPTS;
+  if (task.autopilot_status === "needs_you") {
+    // A run that verified nothing did no work, so the next fire should continue
+    // it - bounded by MAX_ATTEMPTS so a task that cannot fit is parked with its
+    // reason instead of looping. A planned checklist reports its shortfall as
+    // "Checklist: 0/3 verified", which says the same thing as the other shape.
+    const nothingDone = report.includes("No step could be verified") || /Checklist: 0\/\d+ verified/.test(report);
+    return nothingDone && (String(task.all_updates ?? "").match(/needs you/g) ?? []).length < MAX_ATTEMPTS;
+  }
   return false;
 }

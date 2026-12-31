@@ -18,6 +18,7 @@ import { usableGeminiKey } from "@/lib/providerReady";
 import { backgroundBlocked, benchedReason, classifyFailure, forgetSeenHealth, healthMap, noteFailure, noteSuccess, resetHealthCache } from "@/lib/providerHealth";
 import { currentOwnKeys, localFirst, ownOllamaModel, tunnelAuth } from "@/lib/providerKeys";
 import { publicHost } from "@/lib/mcp/userConnectors";
+import { fetchNoCrossHost } from "@/lib/redirectSafeFetch";
 
 type LlmRole = "system" | "user" | "assistant";
 export interface LlmMessage { role: LlmRole; content: string }
@@ -244,7 +245,9 @@ async function withLiveModel<T extends { ok: boolean; status?: number }>(
     const err = "err" in res ? String((res as { err?: unknown }).err ?? "") : "";
     const retired = isRetiredModel(status, err);
     if (tooLargeLimit(status, err) !== null) break;
-    if (!retired && (status !== 429 || classifyFailure(status, err)?.status === "credit")) break;
+    // A 503 is a provider that is not serving right now, so the next model gets the
+    // turn the same way it does after a 429. Bench it for the retry window, not for good.
+    if (!retired && status !== 503 && (status !== 429 || classifyFailure(status, err)?.status === "credit")) break;
     const next = await servedModel(provider, base, key, tried);
     if (!next) break;
     if (retired) liveModels.set(provider, next);
@@ -547,8 +550,8 @@ async function callOpenAICompatible(base: string, key: string, model: string, op
       ...(opts.system ? [{ role: "system" as const, content: opts.system }] : []),
       ...opts.messages,
     ];
-    const r = await fetch(`${base}/chat/completions`, {
-      method: "POST", redirect: "error",
+    const r = await fetchNoCrossHost(`${base}/chat/completions`, {
+      method: "POST",
       headers: { "Content-Type": "application/json", Authorization: authorization(key) },
       body: JSON.stringify({
         model, messages,
@@ -836,8 +839,8 @@ async function visionGemini(key: string, model: string, o: VisionCascadeOptions)
 async function visionOpenAICompatible(base: string, key: string, model: string, o: VisionCascadeOptions) {
   const { signal, clear } = withTimeout(o.timeoutMs ?? 30_000);
   try {
-    const r = await fetch(`${base}/chat/completions`, {
-      method: "POST", redirect: "error", headers: { "Content-Type": "application/json", Authorization: authorization(key) }, signal,
+    const r = await fetchNoCrossHost(`${base}/chat/completions`, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: authorization(key) }, signal,
       body: JSON.stringify({
         model, max_tokens: o.maxTokens ?? 1200,
         messages: [
@@ -926,8 +929,8 @@ export interface ToolCallCascadeResult {
 async function callOpenAICompatibleTools(base: string, key: string, model: string, opts: ToolCallCascadeOptions) {
   const { signal, clear } = withTimeout(opts.timeoutMs ?? 30_000);
   try {
-    const r = await fetch(`${base}/chat/completions`, {
-      method: "POST", redirect: "error",
+    const r = await fetchNoCrossHost(`${base}/chat/completions`, {
+      method: "POST",
       headers: { "Content-Type": "application/json", Authorization: authorization(key) },
       body: JSON.stringify({
         model,
