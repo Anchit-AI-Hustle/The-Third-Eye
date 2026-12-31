@@ -1,4 +1,8 @@
 import type { Step } from "@/lib/checklist";
+import { clip } from "@/lib/clip";
+
+// Re-exported so the report's rules and its tests read from one place.
+export { clip };
 
 // Task autopilot: JARVIS works every new task through the assistant's own tool
 // loop. A run counts as done only when every planned step was ticked with
@@ -30,6 +34,8 @@ export interface AutopilotRun {
   text: string;
   checklist: Step[];
   confirms: { summary: string }[];
+  /** What the tools actually returned in this run, so a claim can be checked against them. */
+  toolResults?: { name: string; result: string }[];
   links?: { label: string; url: string }[];
   stopReason?: string;
   error?: string;
@@ -55,12 +61,35 @@ export function autopilotPrompt(t: AutopilotTask): string {
   ].filter((l) => l !== "").join("\n");
 }
 
+
+// A step's evidence is the model's own words unless a tool produced it. When it
+// says something was created or saved, a write tool has to have run in the same
+// run, or the step is not verified: an artifact claimed but not stored is the
+// same lie as an action claimed but not performed.
+const ARTIFACT_CLAIM = /\b(draft|file|document|doc|note|sheet|knowledge|spreadsheet)\b[^.\n]{0,40}\b(created|saved|written|stored|uploaded|added)\b|\b(created|saved|wrote|stored|uploaded|added)\b[^.\n]{0,40}\b(draft|file|document|doc|note|sheet|knowledge|spreadsheet)\b/i;
+const WRITE_TOOL = /\b(save|create|write|add|upload|note|doc|file|knowledge)\w*\b/i;
+
+function claimsArtifact(step: Step): boolean {
+  return ARTIFACT_CLAIM.test(`${step.title} ${step.evidence ?? ""}`);
+}
+
+function aWriteToolRan(run: AutopilotRun): boolean {
+  return (run.toolResults ?? []).some((t) => WRITE_TOOL.test(t.name) && !/^\s*(error|failed|not )/i.test(t.result));
+}
+
 // Pure, so the rule is testable and the same wherever it runs.
 export function judgeRun(run: AutopilotRun): { status: AutopilotStatus; report: string } {
-  const verified = run.checklist.filter((s) => s.status === "done");
-  const open = run.checklist.filter((s) => s.status !== "done");
+  // A ticked step whose evidence claims an artifact, with no write tool in the
+  // run, is not a verified step: nothing was stored, so nothing was created.
+  const stored = aWriteToolRan(run);
+  const verified = run.checklist.filter((s) => s.status === "done" && (stored || !claimsArtifact(s)));
+  const claimedArtifact = run.checklist.filter((s) => s.status === "done" && !stored && claimsArtifact(s));
+  const open = [
+    ...run.checklist.filter((s) => s.status !== "done"),
+    ...claimedArtifact.map((s) => ({ ...s, note: "written in the report, not saved anywhere - no file or note exists from this run" })),
+  ];
   const lines: string[] = [];
-  if (run.text.trim()) lines.push(run.text.trim().slice(0, 4000));
+  if (run.text.trim()) lines.push(clip(run.text.trim(), 4000));
   if (verified.length) lines.push(`Verified:\n${verified.map((s) => `- ${s.title}${s.evidence ? `: ${s.evidence}` : ""}`).join("\n")}`);
   if (open.length) lines.push(`Not verified:\n${open.map((s) => `- ${s.title}${s.note ? ` (${s.note})` : ""}`).join("\n")}`);
   if (run.links?.length) lines.push(`Ready for you to open:\n${run.links.map((l) => `- ${l.label}: ${l.url}`).join("\n")}`);
@@ -89,11 +118,18 @@ export function workOrder<T extends { priority?: string | null; due_date?: strin
 }
 
 /** Where to reach /api/chat: the browser's own session, or a server run with a scoped bearer token. */
-export interface ChatTarget { url: string; headers?: Record<string, string>; timezone: string; signal?: AbortSignal }
+export interface ChatTarget {
+  url: string;
+  headers?: Record<string, string>;
+  timezone: string;
+  signal?: AbortSignal;
+  /** How long this caller will wait. Passed to /api/chat so it wraps up inside it. */
+  budgetMs?: number;
+}
 
 /** One autopilot turn through /api/chat as the given agent, read off its event stream. Each call is its own conversation. */
 export async function runThroughChat(task: AutopilotTask, agent?: { id: string; name: string; personality: string }, target?: ChatTarget): Promise<{ run: AutopilotRun; effects: Effect[] }> {
-  const run: AutopilotRun = { text: "", checklist: [], confirms: [], links: [] };
+  const run: AutopilotRun = { text: "", checklist: [], confirms: [], links: [], toolResults: [] };
   let effects: Effect[] = [];
   try {
     const res = await fetch(target?.url ?? "/api/chat", {
@@ -102,6 +138,7 @@ export async function runThroughChat(task: AutopilotTask, agent?: { id: string; 
       signal: target?.signal,
       body: JSON.stringify({
         message: autopilotPrompt(task), history: [], timezone: target?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(target?.budgetMs ? { budgetMs: target.budgetMs } : {}),
         ...(agent ? { agentId: agent.id, agentName: agent.name, agentPersona: agent.personality } : {}),
       }),
     });
@@ -115,6 +152,7 @@ export async function runThroughChat(task: AutopilotTask, agent?: { id: string; 
       if (!event || !raw) continue;
       const data = JSON.parse(raw);
       if (event === "text") run.text += data.text ?? "";
+      else if (event === "toolResult") run.toolResults!.push({ name: String(data.name ?? ""), result: String(data.result ?? "") });
       else if (event === "checklist" && Array.isArray(data.steps)) run.checklist = data.steps;
       else if (event === "confirm") run.confirms.push({ summary: String(data.summary ?? data.tool) });
       else if (event === "error" && data.code === "no_provider") run.stopReason = "no_provider";

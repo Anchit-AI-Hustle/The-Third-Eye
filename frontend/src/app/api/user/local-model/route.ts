@@ -2,6 +2,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { deleteOwnKey, isModelName, loadOwnKeys, localFirst, saveOwnKey, tunnelAuth } from "@/lib/providerKeys";
 import { publicHost } from "@/lib/mcp/userConnectors";
+import { fetchNoCrossHost } from "@/lib/redirectSafeFetch";
 
 export const runtime = "nodejs";
 
@@ -79,8 +80,7 @@ export async function POST() {
   const problem = await publicHost(own.ollama);
   if (problem) return Response.json({ ok: false, error: problem });
   const started = Date.now();
-  const r = await fetch(`${own.ollama.replace(/\/$/, "")}/v1/models`, {
-    redirect: "error",
+  const r = await fetchNoCrossHost(`${own.ollama.replace(/\/$/, "")}/v1/models`, {
     headers: own.ollama_token ? { Authorization: tunnelAuth(own.ollama_token) } : {},
     signal: AbortSignal.timeout(10_000),
   }).catch(() => null);

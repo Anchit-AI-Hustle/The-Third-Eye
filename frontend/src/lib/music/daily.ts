@@ -16,6 +16,7 @@ import { SONG_CLIP_MAX, SONG_MODEL } from "./models";
 import type { MusicInput } from "./types";
 import { renderWav } from "./synth";
 import { coinedTitle, titleTaken } from "./originality";
+import { fetchNoCrossHost } from "@/lib/redirectSafeFetch";
 
 export const CHUNK = 1024 * 1024;
 // Just past a function's 60s lifetime: a holder can't still be working after
@@ -227,7 +228,7 @@ export async function finalize(db: Db, track: DailyTrack): Promise<DailyTrack["s
 
   const url = audioUrlFrom(p.output);
   if (!url || !isReplicateDelivery(url)) return fail("The render finished without an audio file.");
-  const res = await fetch(url, { redirect: "error" });
+  const res = await fetchNoCrossHost(url);
   if (!res.ok) return fail(`Could not download the render (HTTP ${res.status}).`);
   const bytes = Buffer.from(await res.arrayBuffer());
   if (!bytes.length || bytes.length > MAX_AUDIO) return fail("The render's audio file was empty or too large.");

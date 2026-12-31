@@ -1,4 +1,4 @@
-import { getGithubAccessToken } from "@/lib/github";
+import { getGithubAccessToken, getGithubAccessTokenDetailed } from "@/lib/github";
 import { sendPush } from "@/lib/push";
 import { sendWhatsAppTemplate } from "@/lib/whatsapp";
 
@@ -55,17 +55,28 @@ export async function fileFeatureRequest(r: FeatureRequest): Promise<{ ok: boole
 
 // Pull requests built for approved features ("Closes #N" on a jarvis-feature
 // issue) opened in the last day, sent to the owner. Run by the daily cron.
-export async function notifyNewFeaturePRs(): Promise<number> {
+//
+// It answers what it did, not just how many: a bare 0 means "nothing to send"
+// and "I could not look" at the same time, so a token that stopped working
+// kept this job green for weeks while it checked nothing. An `error` here is a
+// job that did not run, and the cron row records it as one.
+export type NewFeaturePrs = { prs: number } | { error: string };
+
+export async function notifyNewFeaturePRs(): Promise<NewFeaturePrs> {
   const owner = owners()[0];
-  const gh = owner ? await getGithubAccessToken(owner).catch(() => null) : null;
-  if (!gh?.token) return 0;
+  if (!owner) return { error: "no owner is configured (OWNER_EMAILS), so the feature pull requests were not checked" };
+  const gh = await getGithubAccessTokenDetailed(owner);
+  if (!gh.token) return { error: `the feature pull requests were not checked: ${gh.reason}` };
   const since = new Date(Date.now() - 24 * 60 * 60_000).toISOString().slice(0, 19);
   const q = encodeURIComponent(`repo:${FEATURE_REPO} is:pr is:open head:jarvis-feature- created:>=${since}`);
   const res = await fetch(`https://api.github.com/search/issues?q=${q}`, {
     signal: AbortSignal.timeout(20_000),
     headers: { Authorization: `Bearer ${gh.token}`, Accept: "application/vnd.github+json", "User-Agent": "the-third-eye" },
   });
+  // A refused search is not an empty one: GitHub answering 401 means the token
+  // it was given is no longer good, and that must not read as "no pull requests".
+  if (!res.ok) return { error: `the feature pull requests were not checked: GitHub answered ${res.status}` };
   const items = ((await res.json().catch(() => ({}))) as { items?: { title: string; html_url: string }[] }).items ?? [];
   for (const pr of items) await notifyOwner(`Built and ready for your review: "${pr.title.slice(0, 120)}".`, pr.html_url);
-  return items.length;
+  return { prs: items.length };
 }
