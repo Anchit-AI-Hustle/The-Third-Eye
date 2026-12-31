@@ -1,4 +1,5 @@
 import { startAssistantMedia, studioVideoLink } from "@/lib/assistantMedia";
+import { undeliveredNotice } from "@/lib/reminderNotice";
 import { replicateConfigured } from "@/lib/replicate";
 import { explicitlyRequested } from "@/lib/explicitRequest";
 import { drawSvg } from "@/lib/svgArt";
@@ -60,6 +61,7 @@ import { refundCredits, spendCredits } from "@/lib/credits";
 import { applyEffects } from "@/lib/nativeClient";
 import { DAYLOG_KEY, LOG_KINDS, activityBrief, addEntry, isLogKind, mergeLogs, summarize } from "@/lib/dailyLife";
 import { encodeMailHeader } from "@/lib/google/api";
+import { unbackedExternalClaims } from "@/lib/claimEvidence";
 
 export const runtime = "nodejs";
 // Fluid compute lets Hobby run 300s; a long tool sweep (twenty GitHub calls)
@@ -1401,15 +1403,22 @@ async function readLifeLog(ctx: RunContext, input: { date?: string; hour?: numbe
 async function listReminders(ctx: RunContext): Promise<string> {
   const sb = getDb();
   if (!sb || !ctx.email) return "Reminders need cloud sync configured.";
+  // Undelivered ones are listed too: a reminder that could not reach them and
+  // stopped trying is exactly what they need to hear about when they ask.
   const { data } = await sb
     .from("reminders")
-    .select("id, title, fire_at, recurrence")
+    .select("id, title, fire_at, recurrence, status, last_error")
     .eq("user_id", ctx.email)
-    .eq("status", "pending")
+    .in("status", ["pending", "undelivered"])
     .order("fire_at", { ascending: true });
   if (!data?.length) return "No pending reminders.";
   return data
-    .map((r) => `- ${r.title} · ${formatWhen(r.fire_at, ctx.timezone)}${r.recurrence ? ` (${r.recurrence})` : ""} (id: ${r.id})`)
+    .map((r) => {
+      if (r.status === "undelivered") {
+        return `- ${r.title} · could not reach you (${undeliveredNotice(r.last_error as string | null) ?? "delivery failed"}) · not retrying (id: ${r.id})`;
+      }
+      return `- ${r.title} · ${formatWhen(r.fire_at, ctx.timezone)}${r.recurrence ? ` (${r.recurrence})` : ""} (id: ${r.id})`;
+    })
     .join("\n");
 }
 
@@ -1786,6 +1795,10 @@ function convertHistory(history: Array<{ role: string; content: any }>): Content
 
 interface ChatRequest {
   message: string;
+  /** How long the caller will wait before it hangs up. The route stops starting
+   *  rounds inside it, so a long run ends with its open steps reported instead of
+   *  being cut mid-round with nothing to show. */
+  budgetMs?: number;
   /** The turn was spoken in a voice conversation and the reply will be read aloud. */
   voice?: boolean;
   attachments?: unknown;
@@ -2450,13 +2463,23 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
     cancel() { cancelled = true; },
     async start(controller) {
       const encoder = new TextEncoder();
+      // What the reply actually said, so the turn can be checked against the tool
+      // results before it closes. Text only: tool chatter is not a claim.
+      let replyText = "";
       const send = (event: string, data: any) => {
+        if (event === "text" && typeof data?.text === "string") replyText += data.text;
         if (cancelled) return;
         controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
       };
       // A native app gets its record changes written here and told which landed;
       // the website writes them itself.
       const done = async (data: { sideEffects?: { type: string; data: any }[] } & Record<string, unknown>) => {
+        // A sentence claiming an external action no tool result backs is corrected
+        // once, at the end, rather than holding the whole answer back: the reply has
+        // already streamed, so this names the correction instead of editing it away.
+        if (unbackedExternalClaims(replyText, toolResults).length) {
+          send("text", { text: "\n\nCorrection: part of that answer described an action the tools did not confirm, so it did not happen. I have not repeated it." });
+        }
         const db = getDb();
         if (native && db && email && data.sideEffects?.length) data.applied = await applyEffects(db, email, data.sideEffects);
         send("done", data);
@@ -2534,7 +2557,11 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
       };
       // Stop starting new rounds well inside maxDuration, so a long checklist
       // ends with its open steps reported instead of a stream cut mid-reply.
-      const deadline = Date.now() + (maxDuration - 15) * 1000;
+      // A caller that will hang up sooner than that says so, and its budget wins:
+      // the autopilot waits 50s, and this route used to plan for 285.
+      const ownMs = (maxDuration - 15) * 1000;
+      const askedMs = typeof body.budgetMs === "number" && Number.isFinite(body.budgetMs) ? Math.round(body.budgetMs) : ownMs;
+      const deadline = Date.now() + Math.max(10_000, Math.min(ownMs, askedMs));
 
       // Said before "done" whenever the ledger has open steps, so the closing
       // message cannot report more than was verified.
@@ -2626,6 +2653,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             }
 
             const toolResults = await execute(functionCalls);
+            // The result, not just the call: the autopilot refuses to report an
+            // action unless a tool result from this run says it happened.
+            toolResults.forEach((tr, i) => send("toolResult", { name: functionCalls[i]?.name ?? "", result: String(tr.result ?? "").slice(0, 400) }));
 
             const toolResponseParts: Part[] = toolResults.map((tr, i) => {
               if (tr.sideEffect) {
@@ -2663,7 +2693,13 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         }
 
         if (!finished) {
-          send("text", { text: `${openGap() ?? ""}\n\nI've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.` });
+          // "say continue" is for a person in the app. An unattended run has
+          // nobody to say it, and its report would carry the instruction as if
+          // it were the answer.
+          const limitLine = body.budgetMs
+            ? "I've reached the time limit for this run."
+            : `I've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.`;
+          send("text", { text: `${openGap() ?? ""}\n\n${limitLine}` });
           await done({ stop_reason: "max_steps", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
         }
         close();
@@ -2755,6 +2791,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
               for (const c of calls) send("tool", { name: c.name, input: c.args });
 
               const results = await execute(calls);
+              results.forEach((tr, i) => send("toolResult", { name: calls[i]?.name ?? "", result: String(tr.result ?? "").slice(0, 400) }));
               results.forEach((tr, i) => {
                 if (tr.sideEffect) {
                   if (tr.sideEffect.type === "batch" && Array.isArray(tr.sideEffect.data)) sideEffects.push(...tr.sideEffect.data);
@@ -2775,7 +2812,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             break;
           }
           if (!fallbackFinished) {
-            send("text", { text: `${openGap() ?? ""}\n\nI've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.` });
+            // Same rule as the other max-steps exit: an unattended run has nobody
+            // to say "continue", and the sentence would land in its report.
+            send("text", { text: `${openGap() ?? ""}\n\n${body.budgetMs ? "I've reached the time limit for this run." : `I've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.`}` });
             await done({ stop_reason: "max_steps", model: `${usedProvider}:${usedModel}`, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
           }
           tier2Handled = true;

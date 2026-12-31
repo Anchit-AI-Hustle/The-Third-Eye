@@ -7,6 +7,7 @@ const PRIVATE_HOST_RE =
   /^(localhost|127\.|0\.0\.0\.0|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|::1|fc00:|fd00:|fe80:)/i;
 
 const METADATA_HOSTS = new Set(["metadata.google.internal", "169.254.169.254"]);
+import { fetchNoCrossHost } from "@/lib/redirectSafeFetch";
 
 export interface SafeFetchOptions {
   timeoutMs?: number;
@@ -40,13 +41,14 @@ export async function safeFetch(raw: string, opts: SafeFetchOptions = {}): Promi
   try {
     // Rebuild from vetted host + path (defence in depth), forbid redirects off origin.
     const safe = `https://${check.url.hostname}${check.url.pathname}${check.url.search}`;
-    const res = await fetch(safe, {
+    // Same-host redirects only: the wrapper refuses anything off this host, which is
+    // the guard the rejected redirect: "error" was standing in for.
+    const res = await fetchNoCrossHost(safe, {
       method: opts.method ?? "GET",
       headers: { "User-Agent": "TheThirdEye-JobAgent/1.0", Accept: "application/json", ...(opts.headers ?? {}) },
       body: opts.body,
-      redirect: "error",
       signal: controller.signal,
-    });
+    }, { allowHosts: [check.url.hostname] });
     return res;
   } finally {
     clearTimeout(t);
