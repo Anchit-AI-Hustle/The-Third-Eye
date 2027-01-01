@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { originFromRequest } from "@/lib/googleToken";
 import { storeGithubToken } from "@/lib/github";
+import { resolveOAuthApp } from "@/lib/oauthApps";
 
 export const runtime = "nodejs";
 
@@ -26,12 +27,19 @@ export async function GET(req: Request) {
     return NextResponse.redirect(`${base}/settings?connect=github_error`);
   }
 
+  const cfg = await resolveOAuthApp(email, "github");
+  if (!cfg) {
+    const fail = NextResponse.redirect(`${base}/settings?tab=account&connect=github_not_configured`);
+    fail.cookies.delete("gh_connect_state");
+    return fail;
+  }
+
   const res = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
-      client_id: process.env.GITHUB_CLIENT_ID ?? "",
-      client_secret: process.env.GITHUB_CLIENT_SECRET ?? "",
+      client_id: cfg.id,
+      client_secret: cfg.secret,
       code,
       redirect_uri: `${base}/api/connect/github/callback`,
     }),

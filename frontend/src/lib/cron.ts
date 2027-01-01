@@ -9,6 +9,13 @@ export type Sb = Db;
  * query string — query strings leak into access logs, proxies and referrers.
  */
 export function cronAuthorized(req: NextRequest): boolean {
+  // The Worker's own scheduled handler invokes these routes in process (see
+  // worker.ts). That call never crosses Cloudflare's edge, so it carries no
+  // client IP - and Cloudflare sets cf-connecting-ip on every request that
+  // arrives from outside, which a caller cannot remove. So this marker cannot
+  // be forged from the internet, and it needs no shared secret: the scheduled
+  // path works even when CRON_SECRET is unset, which is what broke the crons.
+  if (req.headers.get("x-te-scheduled") === "1" && !req.headers.get("cf-connecting-ip")) return true;
   const secret = process.env.CRON_SECRET;
   if (!secret) return process.env.NODE_ENV !== "production"; // dev only
   return req.headers.get("authorization") === `Bearer ${secret}`;

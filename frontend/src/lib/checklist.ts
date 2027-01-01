@@ -1,3 +1,4 @@
+import { clip } from "@/lib/clip";
 // The assistant's working checklist for one request. The model plans steps and
 // asks to tick them, but the server decides: a step that needs a tool is only
 // accepted as done when a tool call made while it was active came back
@@ -44,7 +45,7 @@ function parseSteps(raw: unknown): Step[] {
       // Only "done" survives a turn: a tick earned earlier stays earned, while
       // anything awaiting Confirm or failed has to be checked again now.
       status: (r?.status === "done" ? "done" : "pending") as StepStatus,
-      evidence: r?.status === "done" ? String(r?.evidence ?? "").slice(0, 280) : undefined,
+      evidence: r?.status === "done" ? clip(String(r?.evidence ?? ""), 280) : undefined,
     }];
   });
 }
@@ -162,7 +163,9 @@ export class Checklist {
       if (!seen.includes("ok")) return `Not ticked: no successful tool result for step ${id}.`;
     }
     step.status = "done";
-    step.evidence = evidence.trim().slice(0, 280);
+    // Clipped at a sentence boundary and marked, so a stored tick cannot read as
+    // complete when its evidence was cut.
+    step.evidence = clip(evidence.trim(), 280);
     step.note = undefined;
     if (this.active === id) this.active = null;
     const left = this.steps.filter((s) => s.status !== "done").length;

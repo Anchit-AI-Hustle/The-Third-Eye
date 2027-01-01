@@ -18,6 +18,7 @@ import { usableGeminiKey } from "@/lib/providerReady";
 import { backgroundBlocked, benchedReason, classifyFailure, forgetSeenHealth, healthMap, noteFailure, noteSuccess, resetHealthCache } from "@/lib/providerHealth";
 import { currentOwnKeys, localFirst, ownOllamaModel, tunnelAuth } from "@/lib/providerKeys";
 import { publicHost } from "@/lib/mcp/userConnectors";
+import { fetchNoCrossHost } from "@/lib/redirectSafeFetch";
 
 type LlmRole = "system" | "user" | "assistant";
 export interface LlmMessage { role: LlmRole; content: string }
@@ -116,8 +117,14 @@ function healthName(provider: string): string {
 // settings change, not a code release.
 const DEFAULT_MODELS = {
   openai: "gpt-4o-mini",
-  gemini: "gemini-2.5-flash",
-  geminiPro: "gemini-2.5-pro",
+  // 2.5 Flash was retired ("no longer available to new users", 404), and a
+  // default nobody serves benched the provider on every health check. This is a
+  // different model from the lite provider on purpose: two provider names
+  // pointing at one model share one free quota, and a single 429 then removes
+  // every tool-capable path at once. If this name is retired too, MODEL_PREFS
+  // takes a flash from the key's own model list instead.
+  gemini: "gemini-3.5-flash",
+  geminiPro: "gemini-3.1-pro-preview",
   grok: "grok-4.7",
   groq: "openai/gpt-oss-120b",
   cerebras: "gpt-oss-120b",
@@ -144,6 +151,13 @@ export function modelFor(provider: ModelProvider): string {
 // model is gone, ask it which models it serves now and switch this instance to
 // the best match. MODEL env vars still win; this only covers a stale default.
 const MODEL_PREFS: Record<string, RegExp[]> = {
+  // Gemini retires model names out from under a deployment; when the configured
+  // one 404s, take a flash the key actually lists (a full flash first, so the
+  // lite provider keeps its separate free quota when one is available).
+  // No flash-lite fallback here on purpose: landing on the lite model would put
+  // both provider names back on one free quota, which is the bug this avoids.
+  gemini: [/^gemini-[\d.]+-flash$/, /^gemini-flash-latest$/],
+  geminiPro: [/^gemini-[\d.]+-pro$/, /^gemini-pro-latest$/, /-pro-preview$/],
   groq: [/gpt-oss-120b/, /qwen3\.\d+-27b/, /kimi-k2/, /gpt-oss-20b/],
   cerebras: [/gpt-oss-120b/, /qwen-3/, /zai-glm/],
   openrouter: [/nemotron-3-super.*:free$/, /gemma-4-31b.*:free$/, /nemotron-3-ultra.*:free$/, /gpt-oss.*:free$/, /deepseek.*:free$/, /qwen.*:free$/, /:free$/],
@@ -160,7 +174,7 @@ const liveModels = new Map<string, string>();
 // answering after 2.5 Flash's daily allowance is gone. It runs as its own
 // provider, "gemini-lite", so a quota bench on one doesn't bench the other.
 const GEMINI_OPENAI_BASE = `${GEMINI_BASE}/openai`;
-const GEMINI_LITE_MODEL = "gemini-2.5-flash-lite";
+const GEMINI_LITE_MODEL = "gemini-3.1-flash-lite";
 const MAX_ALTERNATES = 3;
 const MODEL_LIST_TTL_MS = 10 * 60_000;
 const modelLists = new Map<string, { at: number; ids: string[] }>();
@@ -231,7 +245,9 @@ async function withLiveModel<T extends { ok: boolean; status?: number }>(
     const err = "err" in res ? String((res as { err?: unknown }).err ?? "") : "";
     const retired = isRetiredModel(status, err);
     if (tooLargeLimit(status, err) !== null) break;
-    if (!retired && (status !== 429 || classifyFailure(status, err)?.status === "credit")) break;
+    // A 503 is a provider that is not serving right now, so the next model gets the
+    // turn the same way it does after a 429. Bench it for the retry window, not for good.
+    if (!retired && status !== 503 && (status !== 429 || classifyFailure(status, err)?.status === "credit")) break;
     const next = await servedModel(provider, base, key, tried);
     if (!next) break;
     if (retired) liveModels.set(provider, next);
@@ -534,8 +550,8 @@ async function callOpenAICompatible(base: string, key: string, model: string, op
       ...(opts.system ? [{ role: "system" as const, content: opts.system }] : []),
       ...opts.messages,
     ];
-    const r = await fetch(`${base}/chat/completions`, {
-      method: "POST", redirect: "error",
+    const r = await fetchNoCrossHost(`${base}/chat/completions`, {
+      method: "POST",
       headers: { "Content-Type": "application/json", Authorization: authorization(key) },
       body: JSON.stringify({
         model, messages,
@@ -714,8 +730,9 @@ export async function llmCascade(opts: LlmCascadeOptions): Promise<LlmCascadeRes
         startCooldown(healthName("openai"), res.retryAfterMs);
       }
     } else if (provider === "gemini" && keys.gemini) {
-      const model = modelFor("gemini");
-      const res = await callGemini(keys.gemini, model, opts);
+      // Same live-model recovery as the lite provider: a name Gemini retires
+      // must not bench this path for good.
+      const { res, model } = await withLiveModel("gemini", GEMINI_OPENAI_BASE, keys.gemini, modelFor("gemini"), (m) => callGemini(keys.gemini, m, opts));
       attempts.push(attempt("gemini", model, res));
       if (res.ok) { await noteSuccess(healthName("gemini"), model); return { text: res.text, provider: "gemini", model, attempts }; }
       if (res.quota) startCooldown(healthName("gemini"), res.retryAfterMs);
@@ -822,8 +839,8 @@ async function visionGemini(key: string, model: string, o: VisionCascadeOptions)
 async function visionOpenAICompatible(base: string, key: string, model: string, o: VisionCascadeOptions) {
   const { signal, clear } = withTimeout(o.timeoutMs ?? 30_000);
   try {
-    const r = await fetch(`${base}/chat/completions`, {
-      method: "POST", redirect: "error", headers: { "Content-Type": "application/json", Authorization: authorization(key) }, signal,
+    const r = await fetchNoCrossHost(`${base}/chat/completions`, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: authorization(key) }, signal,
       body: JSON.stringify({
         model, max_tokens: o.maxTokens ?? 1200,
         messages: [
@@ -912,8 +929,8 @@ export interface ToolCallCascadeResult {
 async function callOpenAICompatibleTools(base: string, key: string, model: string, opts: ToolCallCascadeOptions) {
   const { signal, clear } = withTimeout(opts.timeoutMs ?? 30_000);
   try {
-    const r = await fetch(`${base}/chat/completions`, {
-      method: "POST", redirect: "error",
+    const r = await fetchNoCrossHost(`${base}/chat/completions`, {
+      method: "POST",
       headers: { "Content-Type": "application/json", Authorization: authorization(key) },
       body: JSON.stringify({
         model,

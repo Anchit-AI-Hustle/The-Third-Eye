@@ -214,6 +214,8 @@ struct AssistantView: View {
     @StateObject private var voice = Voice()
     @State private var draft = ""
     @State private var callMode = false
+    // A call that hears nothing must end, not re-listen forever.
+    @State private var missed = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -282,6 +284,9 @@ struct AssistantView: View {
             }
             if let error = voice.error {
                 Text(error).font(.system(size: 12)).foregroundStyle(Theme.red).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let notice = voice.notice, !notice.isEmpty {
+                Text(notice).font(.system(size: 12)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(alignment: .bottom, spacing: 10) {
                 TextField("Message The Third Eye", text: $draft, axis: .vertical)
@@ -355,7 +360,17 @@ struct AssistantView: View {
         Task {
             await voice.listen { said in
                 guard callMode else { return }
-                if said.isEmpty { return listenForCall() }
+                if said.isEmpty {
+                    missed += 1
+                    if missed >= 3 {
+                        missed = 0
+                        callMode = false
+                        voice.notice = "Call ended: I couldn't hear anything."
+                        return
+                    }
+                    return listenForCall()
+                }
+                missed = 0
                 if let action = chat.waitingAction, let answer = VoiceAnswer(said) {
                     if answer == .yes {
                         Task { say(await chat.approve(action)) }

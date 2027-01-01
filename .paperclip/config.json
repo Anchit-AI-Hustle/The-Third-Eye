@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "1.0.0",
+  "repo": "The-Third-Eye",
+  "controlPlane": "Anchit-AI-Hustle/virtual-company",
+  "paperclipUrl": "http://127.0.0.1:3100",
+  "autogptApiUrl": "http://127.0.0.1:3000/_agpt/api/v2",
+  "requireHumanApprovalFor": [
+    "deploy_production",
+    "spend_budget",
+    "publish_external"
+  ]
+}

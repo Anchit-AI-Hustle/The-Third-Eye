@@ -50,6 +50,17 @@ export interface TeamMember {
 const TASK_KEY = "jarvis_tasks_v2";
 const TEAM_KEY = "jarvis_team_v1";
 
+/**
+ * A write the server refused. The hooks used to drop this silently, so the row
+ * stayed on screen (and in the assistant's view of the day) as if it had saved.
+ * The event is what a surface listens to in order to say so out loud.
+ */
+function notifySaveFailed(op: "create" | "update" | "delete" | "load", what: string) {
+  console.error(`tasks: ${op} failed for ${what}`);
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent("te:save-failed", { detail: { entity: "tasks", op, what } }));
+}
+
 function ls<T>(key: string): T[] {
   if (typeof window === "undefined") return [];
   try { return JSON.parse(localStorage.getItem(key) ?? "[]"); } catch { return []; }
@@ -87,6 +98,14 @@ export function useLocalTasks(statusFilter?: TaskStatus) {
       // A background refresh that can't reach the server (a dropped
       // connection) keeps the server-backed list rather than switching to local.
       if (cancelled || (!markReady && remote.current && !t.remote)) return;
+      // A failed read is not an empty account. Keep the rows already on screen
+      // (and, on a first load, say nothing rather than "no tasks") instead of
+      // showing zero tasks because a query errored.
+      if (t.failed) {
+        notifySaveFailed("load", "tasks");
+        setReady(true);
+        return;
+      }
       remote.current = t.remote;
       if (t.remote) {
         setTasks(t.rows);
@@ -101,6 +120,9 @@ export function useLocalTasks(statusFilter?: TaskStatus) {
   }, []);
 
   useEffect(() => load(), [userId, load]);
+  // The latest rows, for naming what failed after an optimistic update.
+  const latest = useRef<LocalTask[]>([]);
+  useEffect(() => { latest.current = tasks; }, [tasks]);
   // Changes made on another device (or by the server) show up here too.
   const tick = useLiveTick();
   useEffect(() => { if (tick) load(false); }, [tick, load]);
@@ -120,12 +142,20 @@ export function useLocalTasks(statusFilter?: TaskStatus) {
       return next;
     });
     if (remote.current) {
-      await dataInsert("tasks", t);
+      const saved = await dataInsert("tasks", t);
+      // The row on screen is only real if the server took it. When it didn't
+      // (a rejected insert, a missing column, a 5xx) re-read so the phantom row
+      // disappears and the failure is reported instead of looking saved.
+      if (!saved) {
+        notifySaveFailed("create", t.title);
+        load(false);
+        return null;
+      }
       // The task autopilot picks it up straight away instead of on its next poll.
       window.dispatchEvent(new CustomEvent("te:task-created"));
     }
     return t;
-  }, []);
+  }, [load]);
 
   const update = useCallback(async (id: string, data: Partial<LocalTask>) => {
     // The completion date has to be stamped wherever a task is finished — the
@@ -133,22 +163,42 @@ export function useLocalTasks(statusFilter?: TaskStatus) {
     // the tracker's Completed column stayed empty and the dashboard's
     // "completed today" count sat at zero however much work got done.
     const patch = withCompletionStamp(data);
+    const before = latest.current.find((t) => t.id === id);
     setTasks((prev) => {
       const next = prev.map((t) => t.id === id ? { ...t, ...patch } : t);
       if (!remote.current) lsSet(TASK_KEY, next);
       return next;
     });
-    if (remote.current) await dataUpdate("tasks", id, patch);
-  }, []);
+    if (remote.current) {
+      const saved = await dataUpdate("tasks", id, patch);
+      // Put the row back the way the server still has it, rather than leaving a
+      // status change on screen that was never stored.
+      if (!saved) {
+        notifySaveFailed("update", before?.title ?? id);
+        load(false);
+        return false;
+      }
+    }
+    return true;
+  }, [load]);
 
   const remove = useCallback(async (id: string) => {
+    const before = latest.current.find((t) => t.id === id);
     setTasks((prev) => {
       const next = prev.filter((t) => t.id !== id);
       if (!remote.current) lsSet(TASK_KEY, next);
       return next;
     });
-    if (remote.current) await dataDelete("tasks", id);
-  }, []);
+    if (remote.current) {
+      const gone = await dataDelete("tasks", id);
+      if (!gone) {
+        notifySaveFailed("delete", before?.title ?? id);
+        load(false);
+        return false;
+      }
+    }
+    return true;
+  }, [load]);
 
   const addMember = useCallback(async (name: string) => {
     const m: TeamMember = { id: crypto.randomUUID(), name };

@@ -78,21 +78,26 @@ describe("free-tier rate limits are per model", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("falls back to Gemini Flash-Lite when 2.5 Flash's daily quota is spent", async () => {
+  it("falls back to Gemini Flash-Lite when the main Flash model's daily quota is spent", async () => {
     vi.stubEnv("GEMINI_API_KEY", "g");
+    vi.stubEnv("GEMINI_MODEL", "gemini-3.1-flash");
+    vi.stubEnv("GEMINI_LITE_MODEL", "gemini-3.1-flash-lite");
     vi.stubEnv("OPENAI_API_KEY", "");
     vi.stubEnv("LLM_PRIMARY_PROVIDER", "gemini");
     const models: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      // The key lists no other flash, so the spent quota is answered by the lite
+      // provider under its own model, never by the flash provider borrowing it.
+      if (url.endsWith("/openai/models")) return new Response(JSON.stringify({ data: [] }));
       const model = decodeURIComponent(url.match(/models\/([^:]+):/)?.[1] ?? "");
       models.push(model);
-      if (model === "gemini-2.5-flash") return new Response("You exceeded your current quota", { status: 429 });
+      if (model === "gemini-3.1-flash") return new Response("You exceeded your current quota", { status: 429 });
       return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "lite" }] } }] }));
     }));
     const { llmCascade } = await import("@/lib/llmCascade");
     const out = await llmCascade({ messages: [{ role: "user", content: "hello" }] });
-    expect(out).toMatchObject({ provider: "gemini-lite", model: "gemini-2.5-flash-lite", text: "lite" });
-    expect(models).toEqual(["gemini-2.5-flash", "gemini-2.5-flash-lite"]);
+    expect(out).toMatchObject({ provider: "gemini-lite", model: "gemini-3.1-flash-lite", text: "lite" });
+    expect(models).toEqual(["gemini-3.1-flash", "gemini-3.1-flash-lite"]);
   });
 
   it("finds a current Flash-Lite from Google's model list when the default one is retired", async () => {
@@ -104,12 +109,33 @@ describe("free-tier rate limits are per model", () => {
       }
       const model = decodeURIComponent(url.match(/models\/([^:]+):/)?.[1] ?? "");
       used.push(model);
-      if (model === "gemini-2.5-flash-lite") return new Response("This model models/gemini-2.5-flash-lite is no longer available.", { status: 404 });
+      if (model === "gemini-3.1-flash-lite") return new Response("This model models/gemini-3.1-flash-lite is no longer available.", { status: 404 });
       return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }));
     }));
     const { llmCascade } = await import("@/lib/llmCascade");
     const out = await llmCascade({ preferProvider: "gemini-lite", messages: [{ role: "user", content: "hello" }] });
     expect(out).toMatchObject({ provider: "gemini-lite", model: "gemini-3.0-flash-lite" });
-    expect(used).toEqual(["gemini-2.5-flash-lite", "gemini-3.0-flash-lite"]);
+    expect(used).toEqual(["gemini-3.1-flash-lite", "gemini-3.0-flash-lite"]);
+  });
+
+  it("keeps the flash provider off the lite model when it has to switch models", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "g");
+    vi.stubEnv("GEMINI_MODEL", "gemini-3.5-flash");
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.stubEnv("LLM_PRIMARY_PROVIDER", "gemini");
+    const used: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/openai/models")) {
+        return new Response(JSON.stringify({ data: [{ id: "models/gemini-3.0-flash-lite" }, { id: "models/gemini-3.0-flash" }] }));
+      }
+      const model = decodeURIComponent(url.match(/models\/([^:]+):/)?.[1] ?? "");
+      used.push(model);
+      if (model === "gemini-3.5-flash") return new Response("This model is no longer available.", { status: 404 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "flash" }] } }] }));
+    }));
+    const { llmCascade } = await import("@/lib/llmCascade");
+    const out = await llmCascade({ messages: [{ role: "user", content: "hello" }] });
+    expect(out).toMatchObject({ provider: "gemini", model: "gemini-3.0-flash" });
+    expect(used).toEqual(["gemini-3.5-flash", "gemini-3.0-flash"]);
   });
 });

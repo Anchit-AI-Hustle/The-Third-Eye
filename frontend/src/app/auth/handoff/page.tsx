@@ -18,7 +18,7 @@ export default async function HandoffPage({ searchParams }: { searchParams: Prom
   );
   if (!validCode(code)) return shell(<p className="text-text-secondary text-sm">This sign-in link is incomplete. Start again from the JARVIS app.</p>);
   const session = await getServerSession(authOptions);
-  if (!session?.user?.email) return <SignInClient callbackUrl={`/auth/handoff?code=${code}`} initialError={null} />;
+  if (!session?.user?.email) return <SignInClient callbackUrl={`/auth/handoff?code=${code}`} initialError={null} direct />;
   if (done) return shell(<>
     <h1 className="font-display text-xl font-semibold text-text-primary">Type this in the app</h1>
     <p className="font-display text-3xl font-semibold tracking-[0.3em] text-accent-blue tabular-nums">{confirmCode(code, session.user.email)}</p>

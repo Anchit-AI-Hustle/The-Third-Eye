@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Mail, Calendar, MessageSquare, Check, AlertCircle, Link2, RefreshCw, Unlink } from "lucide-react";
+import { Mail, Calendar, MessageSquare, Check, AlertCircle, Link2, RefreshCw, Unlink, KeyRound } from "lucide-react";
+import { OAuthAppSetup } from "@/components/settings/OAuthAppSetup";
 
 interface Status {
   connected: boolean;
@@ -25,15 +26,23 @@ function scopeLabels(scopes: string[]): string[] {
 
 export function ConnectionsCard() {
   const [status, setStatus] = useState<Status | null>(null);
-  const [github, setGithub] = useState<{ connected: boolean; login?: string | null; configured?: boolean; expired?: boolean } | null>(null);
+  const [github, setGithub] = useState<{ connected: boolean; login?: string | null; configured?: boolean; oauthSource?: "server" | "user" | "none"; callbackUrl?: string; expired?: boolean } | null>(null);
   const [banner, setBanner] = useState<
-    "connected" | "error" | "store_error" | "disconnected" | "no_scopes" | "pending" | "github_connected" | "github_error" | "github_store_error" | "github_disconnected" | null
+    "connected" | "error" | "store_error" | "disconnected" | "no_scopes" | "pending" | "github_connected" | "github_error" | "github_store_error" | "github_disconnected" | "github_not_configured" | null
   >(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [patInput, setPatInput] = useState("");
   const [savingPat, setSavingPat] = useState(false);
   const [showPatInput, setShowPatInput] = useState(false);
+  const [showGithubOAuthSetup, setShowGithubOAuthSetup] = useState(false);
   const [patError, setPatError] = useState<string | null>(null);
+
+  const loadGithub = () => {
+    fetch("/api/connect/github/status")
+      .then((r) => r.json())
+      .then(setGithub)
+      .catch(() => setGithub({ connected: false }));
+  };
 
   const savePat = async () => {
     if (!patInput.trim()) return;
@@ -72,16 +81,19 @@ export function ConnectionsCard() {
     else if (q === "github_connected") setBanner("github_connected");
     else if (q === "github_error") setBanner("github_error");
     else if (q === "github_store_error") setBanner("github_store_error");
-    if (q) window.history.replaceState({}, "", window.location.pathname);
+    else if (q === "github_not_configured") setBanner("github_not_configured");
+    if (q) {
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete("connect");
+      if (!clean.searchParams.get("tab")) clean.searchParams.set("tab", "account");
+      window.history.replaceState({}, "", clean.toString());
+    }
 
     fetch("/api/connect/google/status")
       .then((r) => r.json())
       .then(setStatus)
       .catch(() => setStatus({ connected: false }));
-    fetch("/api/connect/github/status")
-      .then((r) => r.json())
-      .then(setGithub)
-      .catch(() => setGithub({ connected: false }));
+    loadGithub();
   }, []);
 
   const connected = !!status?.connected;
@@ -236,6 +248,9 @@ export function ConnectionsCard() {
         {banner === "github_error" && (
           <div className="flex items-center gap-2 mb-3 text-xs text-accent-red"><AlertCircle size={13} /> Couldn&apos;t connect GitHub.</div>
         )}
+        {banner === "github_not_configured" && (
+          <div className="flex items-center gap-2 mb-3 text-xs text-warning"><AlertCircle size={13} /> Add your GitHub OAuth App Client ID &amp; Secret below (or set GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET on the server) to enable one-click GitHub sign-in.</div>
+        )}
         {github?.expired && (
           <div className="flex items-start gap-2 mb-3 text-xs text-warning"><AlertCircle size={13} className="mt-px shrink-0" /> <span>GitHub no longer accepts the saved access (revoked or expired). Reconnect below.</span></div>
         )}
@@ -247,10 +262,18 @@ export function ConnectionsCard() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {github?.configured !== false && (
+          {github?.configured !== false ? (
             <a href="/api/connect/github" className="inline-flex items-center gap-2 px-4 py-2 rounded-input bg-[#4FC3F7]/10 border border-[#4FC3F7]/30 text-[#4FC3F7] text-sm font-medium hover:bg-[#4FC3F7]/20 transition-colors">
-              <Link2 size={14} /> {github?.connected ? "Reconnect GitHub (OAuth)" : "Connect GitHub (OAuth)"}
+              <Link2 size={14} /> {github?.connected ? "Reconnect GitHub (Sign in)" : "Sign in with GitHub"}
             </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowGithubOAuthSetup((v) => !v)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-input bg-[#4FC3F7]/10 border border-[#4FC3F7]/30 text-[#4FC3F7] text-sm font-medium hover:bg-[#4FC3F7]/20 transition-colors"
+            >
+              <KeyRound size={14} /> Set up GitHub Sign-in (OAuth)
+            </button>
           )}
           <button
             type="button"
@@ -265,7 +288,7 @@ export function ConnectionsCard() {
               onClick={async () => {
                 const r = await fetch("/api/connect/github", { method: "DELETE" });
                 const j = await r.json().catch(() => null);
-                if (j?.ok) { setGithub({ connected: false, configured: github?.configured }); setBanner("github_disconnected"); }
+                if (j?.ok) { setGithub({ ...github, connected: false }); setBanner("github_disconnected"); }
                 else setBanner("github_error");
               }}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-input bg-accent-red/10 border border-accent-red/30 text-accent-red text-sm font-medium hover:bg-accent-red/20 transition-colors"
@@ -274,6 +297,20 @@ export function ConnectionsCard() {
             </button>
           )}
         </div>
+
+        {showGithubOAuthSetup && github?.configured === false && (
+          <OAuthAppSetup
+            appId="github"
+            label="GitHub"
+            callbackUrl={github.callbackUrl || `${typeof window !== "undefined" ? window.location.origin : ""}/api/connect/github/callback`}
+            portalUrl="https://github.com/settings/developers"
+            hint="Create a GitHub OAuth App and paste the Authorization callback URL below."
+            onSaved={() => {
+              setShowGithubOAuthSetup(false);
+              loadGithub();
+            }}
+          />
+        )}
 
         {showPatInput && (
           <div className="mt-3 p-3 rounded-card bg-surface-subtle border border-border-default space-y-2">

@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { getDb, type Db } from "@/lib/db";
-import { sendGmail } from "@/lib/google";
+import { sendGmailDetailed } from "@/lib/google";
 import { sendPush } from "@/lib/push";
 import { leadRecommendation } from "@/lib/digest";
 import { dispatchDaily } from "@/lib/music/daily";
@@ -9,6 +9,7 @@ import { syncStaleChats } from "@/lib/chatTasks";
 import { notifyWhatsApp } from "@/lib/whatsapp";
 import { notifyNewFeaturePRs } from "@/lib/featureRequests";
 import { escapeHtml, logNotification, mailboxFor, runReminders, type MailboxCache } from "@/lib/reminders";
+import { cronAuthorized } from "@/lib/cron";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -18,28 +19,63 @@ export const maxDuration = 60;
 // daily song (lib/music/daily.ts). No-ops cleanly when the
 // service-role key / Google client / encryption key are unconfigured.
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) return new Response("Unauthorized", { status: 401 });
+  if (!cronAuthorized(req)) return new Response("Unauthorized", { status: 401 });
   const sb = getDb();
   if (!sb) return json({ error: "Database not configured" }, 501);
 
   const job = new URL(req.url).searchParams.get("job") ?? "all";
   const out: Record<string, unknown> = {};
-  if (job === "all" || job === "reminders") out.reminders = await runReminders(sb);
-  if (job === "all" || job === "digest") out.digest = await runDigest(sb);
-  if (job === "all" || job === "music") out.music = await dispatchDaily(sb);
-  if (job === "all" || job === "providers") out.providers = await probeProviders();
-  if (job === "all" || job === "features") out.featurePRs = await notifyNewFeaturePRs().catch(() => 0);
+  // One job failing must not stop the ones after it. The provider probe runs
+  // last, so before this a throw in the song dispatch meant the health table
+  // silently stopped being refreshed - a scheduled step that did not happen and
+  // left nothing behind saying so.
+  const run = async (name: string, fn: () => Promise<unknown>) => {
+    const started = Date.now();
+    try {
+      out[name] = await fn();
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      out[name] = { error: reason };
+      console.error(`cron dispatch: ${name} failed: ${reason}`);
+    }
+    // The invocation has a fixed budget, so how long each job took is part of
+    // what happened: without it, "the probe did not run" has no explanation.
+    const ms = Date.now() - started;
+    out[`${name}Ms`] = ms;
+    // A row per job, so "it ran and there was nothing to change" is provable
+    // rather than inferred from a table that only moves when something changes.
+    const detail = out[name];
+    const ok = !(detail && typeof detail === "object" && "error" in (detail as Record<string, unknown>));
+    const text = (() => {
+      try { return (JSON.stringify(detail) ?? String(detail)).slice(0, 500); } catch { return String(detail).slice(0, 500); }
+    })();
+    const { error } = await sb.from("cron_runs").insert({ job: name, ok, ms, detail: text });
+    if (error) {
+      // A recorder that fails quietly is no better than no recorder. The failure
+      // goes where the other cron failures go, so it can be read back.
+      console.error(`cron dispatch: could not record ${name}: ${error.message}`);
+      await sb.from("notification_log").insert({
+        user_id: "system",
+        kind: "cron_run",
+        ref_id: name,
+        channel: "internal",
+        status: "failed",
+        detail: `cron_runs insert failed: ${error.message}`.slice(0, 500),
+      });
+    }
+  };
+  // Cheap and load-bearing first. The provider probe and the digests used to sit
+  // behind the song dispatch, which makes up to eight model calls per user - it
+  // could spend the whole budget and leave the health table stale with nothing
+  // recording why.
+  if (job === "all" || job === "reminders") await run("reminders", () => runReminders(sb));
+  if (job === "all" || job === "providers") await run("providers", () => probeProviders());
+  if (job === "all" || job === "digest") await run("digest", () => runDigest(sb));
+  if (job === "all" || job === "features") await run("featurePRs", () => notifyNewFeaturePRs());
+  if (job === "all" || job === "music") await run("music", () => dispatchDaily(sb));
   // Its own cron entry: up to 8 model calls would crowd the 60s budget of "all".
   if (job === "chat_tasks") out.chatTasks = await syncStaleChats(sb);
   return json(out);
-}
-
-function authorized(req: NextRequest): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return process.env.NODE_ENV !== "production"; // allow in dev only
-  // Header only — query-string secrets leak into logs/proxies. Vercel Cron
-  // sends Authorization: Bearer <CRON_SECRET> automatically.
-  return req.headers.get("authorization") === `Bearer ${secret}`;
 }
 
 async function runDigest(sb: Db) {
@@ -53,12 +89,16 @@ async function runDigest(sb: Db) {
 
   for (const u of users) {
     const email = u.user_id;
+    // Skip only when the digest actually reached them today. A row that says
+    // "failed" is not delivery: the next fire tries again, which is also what
+    // makes a reconnect take effect the same day instead of the next one.
     const { data: already } = await sb
       .from("notification_log")
       .select("id")
       .eq("user_id", email)
       .eq("kind", "daily_digest")
       .eq("ref_id", today)
+      .eq("status", "sent")
       .maybeSingle();
     if (already) continue;
 
@@ -71,10 +111,9 @@ async function runDigest(sb: Db) {
     const { data: goals } = await sb.from("goals").select("title, current, target, unit").eq("user_id", email).limit(20);
 
     const html = digestHtml(tasks ?? [], goals ?? [], today);
-    const { token, to } = await mailboxFor(sb, cache, email);
-    const ok = token && to
-      ? await sendGmail(token, to, `🗓️ Your JARVIS daily briefing - ${today}`, html)
-      : false;
+    const { token, to, reason } = await mailboxFor(sb, cache, email);
+    const delivery = token && to ? await sendGmailDetailed(token, to, `🗓️ Your JARVIS daily briefing - ${today}`, html) : { ok: false, reason: null };
+    const ok = delivery.ok;
     // The push is what actually reaches them, so lead with the recommendation
     // rather than a count they'd have to open the app to act on.
     const lead = leadRecommendation(tasks ?? [], goals ?? [], today);
@@ -86,7 +125,7 @@ async function runDigest(sb: Db) {
     );
     const top = (tasks ?? []).slice(0, 5).map((t) => `• ${t.title}${t.due_date ? ` (due ${t.due_date})` : ""}`).join("\n");
     const whatsapped = await notifyWhatsApp(email, `🗓️ Daily briefing - ${today}\n${lead ? `${lead.text}\n` : ""}${top || "No open tasks - clear runway."}`);
-    await logNotification(sb, email, "daily_digest", today, "email", ok ? "sent" : "failed");
+    await logNotification(sb, email, "daily_digest", today, "email", ok ? "sent" : "failed", ok ? null : (delivery.reason ?? reason ?? "no Google token to send with"));
     if (whatsapped) await logNotification(sb, email, "daily_digest", today, "whatsapp", "sent");
     if (ok || whatsapped) sent++;
   }

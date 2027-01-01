@@ -62,7 +62,13 @@ export function currentOwnKeys(): OwnKeys | undefined {
 
 /** Marks the rest of this request as answered by one assistant (jarvis, friday…), for its own local model. */
 export function enterPersona(id: unknown): void {
-  if (typeof id === "string" && /^[\w-]{1,40}$/.test(id)) persona.enterWith(id);
+  if (typeof id === "string" && /^[\w-]{1,40}$/.test(id)) {
+    // The deployed runtime does not implement AsyncLocalStorage.enterWith, and it
+    // throws for any non-empty id - which failed every chat request that named an
+    // assistant. Persona is advisory (only ownOllamaModel reads it), so a miss
+    // must never fail the request.
+    try { persona.enterWith(id); } catch { /* no persona context; carry on */ }
+  }
 }
 
 export function currentPersona(): string | undefined {

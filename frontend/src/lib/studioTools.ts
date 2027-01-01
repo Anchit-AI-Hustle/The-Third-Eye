@@ -128,18 +128,18 @@ export const STUDIO_TOOLS: StudioTool[] = [
   },
   {
     id: "video", label: "OTT / Video Studio", mode: "personal", icon: "Clapperboard", accent: "#F0C94E",
-    blurb: "Scripts for reels, YouTube episodes or an OTT series - then every shot rendered as a real clip, voiced, and assembled into one episode file.",
+    blurb: "Plan widescreen YouTube episodes, explainers and OTT series, then build a downloadable episode. For vertical shorts, open Reel Studio.",
     format: "markdown", downloadExt: "md", cta: "Write script",
     fields: [
       { name: "concept", label: "Concept", type: "textarea", placeholder: "The story, topic, or hook…", required: true },
-      { name: "format", label: "Format", type: "select", options: ["Short-form reel (15-60s)", "YouTube video (5-10 min)", "OTT / series concept", "Explainer"] },
+      { name: "format", label: "Format", type: "select", options: ["YouTube video (5-10 min)", "OTT / series concept", "Explainer"] },
       { name: "audience", label: "Audience", type: "text", placeholder: "who it's for" },
       { name: "tone", label: "Tone / style", type: "text", placeholder: "e.g. cinematic, casual, dramatic" },
     ],
   },
   {
     id: "reel", label: "Reel Studio", mode: "personal", icon: "Film", accent: "#F472B6",
-    blurb: "Vertical 9:16 reels, Shorts and TikToks - hook, shots and captions, rendered into real clips and cut to your track.",
+    blurb: "Plan vertical 9:16 reels, Shorts and TikToks. Export an animated reel with captions and your soundtrack. AI clips and voice-over are optional paid upgrades.",
     format: "markdown", downloadExt: "md", cta: "Write reel",
     fields: [
       { name: "concept", label: "What the reel is about", type: "textarea", placeholder: "the hook, the story, the drop it's cut to…", required: true },

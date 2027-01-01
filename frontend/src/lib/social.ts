@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "crypto";
 import { getDb } from "@/lib/db";
 import { decrypt, encrypt } from "@/lib/crypto";
+import { resolveOAuthApp, type OAuthAppId } from "@/lib/oauthApps";
 
 // Each person connects their own social accounts (OAuth) and the assistant
 // posts as them, only when they ask. A platform appears once its developer app
@@ -111,20 +112,20 @@ export const PROVIDERS: Record<Platform, Provider> = {
   x: {
     name: "X (Twitter)",
     env: ["X_CLIENT_ID", "X_CLIENT_SECRET"],
-    authorize: "https://twitter.com/i/oauth2/authorize",
+    authorize: "https://x.com/i/oauth2/authorize",
     scope: "tweet.read tweet.write users.read offline.access",
     pkce: true,
     async accounts(code, redirect, verifier, cfg) {
-      const t = await call("https://api.twitter.com/2/oauth2/token", { method: "POST", headers: { Authorization: basic(cfg.id, cfg.secret) }, body: form({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier ?? "" }) });
-      const me = await call("https://api.twitter.com/2/users/me", { headers: { Authorization: `Bearer ${t.access_token}` } });
+      const t = await call("https://api.x.com/2/oauth2/token", { method: "POST", headers: { Authorization: basic(cfg.id, cfg.secret) }, body: form({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier ?? "" }) });
+      const me = await call("https://api.x.com/2/users/me", { headers: { Authorization: `Bearer ${t.access_token}` } });
       return [{ accountId: me.data.id, name: `@${me.data.username}`, token: t.access_token, refresh: t.refresh_token, expiresAt: expiry(t.expires_in) }];
     },
     async refresh(a, cfg) {
-      const t = await call("https://api.twitter.com/2/oauth2/token", { method: "POST", headers: { Authorization: basic(cfg.id, cfg.secret) }, body: form({ grant_type: "refresh_token", refresh_token: a.refresh ?? "" }) });
+      const t = await call("https://api.x.com/2/oauth2/token", { method: "POST", headers: { Authorization: basic(cfg.id, cfg.secret) }, body: form({ grant_type: "refresh_token", refresh_token: a.refresh ?? "" }) });
       return { token: t.access_token, refresh: t.refresh_token, expiresAt: expiry(t.expires_in) ?? undefined };
     },
     async post(a, p) {
-      const out = await call("https://api.twitter.com/2/tweets", { method: "POST", headers: { Authorization: `Bearer ${a.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ text: p.text.slice(0, 280) }) });
+      const out = await call("https://api.x.com/2/tweets", { method: "POST", headers: { Authorization: `Bearer ${a.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ text: p.text.slice(0, 280) }) });
       return { id: out.data?.id, url: out.data?.id ? `https://x.com/i/status/${out.data.id}` : undefined };
     },
   },
@@ -186,17 +187,33 @@ export const PROVIDERS: Record<Platform, Provider> = {
 
 export const PLATFORMS = Object.keys(PROVIDERS) as Platform[];
 
+export function oauthAppForPlatform(p: Platform): OAuthAppId {
+  return p === "facebook" || p === "instagram" ? "meta" : p;
+}
+
 export function providerConfig(p: Platform): { id: string; secret: string } | null {
   const [i, s] = PROVIDERS[p].env;
   const id = process.env[i], secret = process.env[s];
   return id && secret ? { id, secret } : null;
 }
 
+export async function resolveSocialProviderConfig(
+  email: string | null | undefined,
+  p: Platform,
+): Promise<{ id: string; secret: string; source: "server" | "user" } | null> {
+  return resolveOAuthApp(email, oauthAppForPlatform(p));
+}
+
 // ---- OAuth start --------------------------------------------------------
 
-export function authorizeUrl(p: Platform, redirect: string, state: string): { url: string; verifier?: string } {
+export function authorizeUrl(
+  p: Platform,
+  redirect: string,
+  state: string,
+  overrideCfg?: { id: string; secret: string },
+): { url: string; verifier?: string } {
   const prov = PROVIDERS[p];
-  const cfg = providerConfig(p)!;
+  const cfg = overrideCfg ?? providerConfig(p)!;
   const params: Record<string, string> = { client_id: cfg.id, redirect_uri: redirect, response_type: "code", scope: prov.scope, state, ...(prov.extra ?? {}) };
   let verifier: string | undefined;
   if (prov.pkce) {
@@ -257,7 +274,7 @@ export async function postEverywhere(email: string, platforms: Platform[], p: { 
     for (let a of mine) {
       try {
         const prov = PROVIDERS[platform];
-        const cfg = providerConfig(platform);
+        const cfg = await resolveSocialProviderConfig(email, platform);
         if (prov.refresh && cfg && a.expiresAt && a.expiresAt < Date.now() + 60_000) {
           const t = await prov.refresh(a, cfg);
           a = { ...a, token: t.token, refresh: t.refresh ?? a.refresh, expiresAt: t.expiresAt ?? null };

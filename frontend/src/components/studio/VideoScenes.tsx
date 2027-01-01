@@ -20,6 +20,7 @@ type Episode = { status: "idle" | "building" | "done" | "error"; progress?: numb
 export function VideoScenes({ script, title, accent, aspect = "16:9", seconds, tool = "video" }: { script: string; title: string; accent: string; aspect?: Aspect; seconds?: number; tool?: string }) {
   const [scenes, setScenes] = useState<Scene[] | null>(null);
   const [planning, setPlanning] = useState(false);
+  const [providerConfigured, setProviderConfigured] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [clips, setClips] = useState<Record<number, JobState>>({});
   const [voices, setVoices] = useState<Record<number, JobState>>({});
@@ -52,7 +53,7 @@ export function VideoScenes({ script, title, accent, aspect = "16:9", seconds, t
       const d = await res.json();
       if (!res.ok) { setError(d.error ?? `HTTP ${res.status}`); return; }
       setScenes(d.scenes ?? []);
-      if (d.configured === false) setError("Shot list ready. Build episode file turns every shot into an animated scene with the narration as subtitles and adds your soundtrack.");
+      setProviderConfigured(d.configured === true);
     } catch {
       setError("Network error - please try again.");
     } finally { setPlanning(false); }
@@ -169,7 +170,7 @@ export function VideoScenes({ script, title, accent, aspect = "16:9", seconds, t
             {planning ? "Breaking down…" : "Build shot list"}
           </button>
         )}
-        {scenes && (pendingClips.length + pendingVoices.length > 0 || queueing) && (
+        {scenes && providerConfigured && (pendingClips.length + pendingVoices.length > 0 || queueing) && (
           <button onClick={renderAll} disabled={queueing}
             className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-input text-[11px] font-semibold text-[#07070F] hover:brightness-110 disabled:opacity-50"
             style={{ background: accent }}>
@@ -181,7 +182,13 @@ export function VideoScenes({ script, title, accent, aspect = "16:9", seconds, t
 
       {!scenes && !planning && (
         <p className="text-xs text-text-muted">
-          Break the script into shots, render them ({aspect === "9:16" ? "upright, for reels" : "widescreen"}), add voice-over and a soundtrack, then assemble one {aspect === "9:16" ? "reel" : "episode"} file. Each clip and each voice-over is a separate paid render - nothing renders until you press it.
+          Build a shot list, add a soundtrack, and export an animated {aspect === "9:16" ? "reel" : "episode"} in this browser without paying for AI clips or voice-over. If available, those are optional paid renders.
+        </p>
+      )}
+
+      {scenes && !providerConfigured && (
+        <p role="status" className="text-xs text-text-muted">
+          AI clips and voice-over are unavailable. You can still export animated shots with subtitles and an optional soundtrack.
         </p>
       )}
 
@@ -199,21 +206,21 @@ export function VideoScenes({ script, title, accent, aspect = "16:9", seconds, t
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-semibold text-text-primary">{s.n}. {s.title}</span>
               <span className="text-[10px] font-mono text-text-muted">{s.seconds}s</span>
-              <div className="ml-auto flex items-center gap-1.5">
+              {providerConfigured && <div className="ml-auto flex items-center gap-1.5">
                 {s.narration && (
                   <button onClick={() => submit("voice", s, setVoices)} disabled={v.status === "rendering"}
                     className="flex items-center gap-1.5 px-2.5 py-1 rounded-input border border-border-default text-[11px] text-text-secondary hover:text-text-primary disabled:opacity-50">
                     {v.status === "rendering" ? <Loader2 size={11} className="animate-spin" /> : <Mic size={11} />}
-                    {v.status === "rendering" ? "Voicing…" : v.status === "done" ? "Re-voice" : "Voice"}
+                    {v.status === "rendering" ? "Voicing…" : v.status === "done" ? "Re-voice (paid)" : "Voice (paid)"}
                   </button>
                 )}
                 <button onClick={() => renderClip(s)} disabled={c.status === "rendering"}
                   className="flex items-center gap-1.5 px-2.5 py-1 rounded-input text-[11px] font-semibold text-[#07070F] hover:brightness-110 disabled:opacity-50"
                   style={{ background: accent }}>
                   {c.status === "rendering" ? <Loader2 size={11} className="animate-spin" /> : <Film size={11} />}
-                  {c.status === "rendering" ? "Rendering…" : c.status === "done" ? "Re-render" : "Render"}
+                  {c.status === "rendering" ? "Rendering…" : c.status === "done" ? "Re-render (paid)" : "Render (paid)"}
                 </button>
-              </div>
+              </div>}
             </div>
             <div className="flex flex-wrap items-center text-[11px] text-text-secondary">
               <span>Shot prompt</span>
@@ -265,11 +272,11 @@ export function VideoScenes({ script, title, accent, aspect = "16:9", seconds, t
               className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-input text-[11px] font-semibold text-[#07070F] hover:brightness-110 disabled:opacity-50"
               style={{ background: accent }}>
               {episode.status === "building" ? <Loader2 size={12} className="animate-spin" /> : <Tv size={12} />}
-              {episode.status === "building" ? `Assembling… ${Math.round((episode.progress ?? 0) * 100)}%` : episode.status === "done" ? "Rebuild episode" : "Build episode file"}
+              {episode.status === "building" ? `Assembling… ${Math.round((episode.progress ?? 0) * 100)}%` : episode.status === "done" ? (aspect === "9:16" ? "Rebuild reel" : "Rebuild episode") : (aspect === "9:16" ? "Build reel file" : "Build episode file")}
             </button>
           </div>
           <p className="text-[11px] text-text-muted">
-            {`Title card, ${scenes.length} shot${scenes.length === 1 ? "" : "s"} with subtitles${Object.values(voices).some((v) => v.status === "done") ? " and voice-over" : ""}${soundtrack ? ", soundtrack underneath" : ""}, end card, assembled live on this device, so keep this tab in front.${drawnCount ? ` ${drawnCount === scenes.length ? "Every shot is" : `${drawnCount} unrendered shot${drawnCount === 1 ? " is" : "s are"}`} rendered as an animated scene.` : ""}`}
+            {`${aspect === "9:16" ? "" : "Title card, "}${scenes.length} shot${scenes.length === 1 ? "" : "s"} with subtitles${Object.values(voices).some((v) => v.status === "done") ? " and voice-over" : ""}${soundtrack ? ", soundtrack underneath" : ""}${aspect === "9:16" ? "" : ", end card"}, assembled live on this device, so keep this tab in front.${drawnCount ? ` ${drawnCount === scenes.length ? "Every shot is" : `${drawnCount} unrendered shot${drawnCount === 1 ? " is" : "s are"}`} rendered as an animated scene.` : ""}`}
           </p>
           <SoundtrackPicker onChange={setSoundtrack} accent={accent} />
           {episode.status === "error" && <p className="text-[11px] text-accent-red">{episode.msg}</p>}

@@ -108,6 +108,40 @@ describe("SignInClient", () => {
     delete (window.navigator as { standalone?: boolean }).standalone;
   });
 
+  it("in a desktop or Android standalone PWA, signs in directly without opening a handoff tab", async () => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(display-mode: standalone)",
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia;
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const { container } = render(<SignInClient callbackUrl="/dashboard" initialError={null} />);
+    const button = await screen.findByRole("button", { name: "Continue with Google" });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    expect(button.closest("form")).toHaveAttribute("action", "/api/auth/signin/google");
+    expect(container.querySelector("form[action='/api/auth/signin/google']")).toBeTruthy();
+    fireEvent.click(button);
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it("never opens a nested handoff tab when already on /auth/handoff", async () => {
+    Object.defineProperty(window.navigator, "standalone", { value: true, configurable: true });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+
+    render(<SignInClient callbackUrl={`/auth/handoff?code=${"a".repeat(64)}`} initialError={null} direct />);
+    const button = await screen.findByRole("button", { name: "Continue with Google" });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    expect(button.closest("form")).toHaveAttribute("action", "/api/auth/signin/google");
+    fireEvent.click(button);
+    expect(open).not.toHaveBeenCalled();
+
+    open.mockRestore();
+    delete (window.navigator as { standalone?: boolean }).standalone;
+  });
+
   it("in the native iPhone app, also signs in through Safari, since Google refuses sign-in inside an app's web view", async () => {
     (window as { Capacitor?: unknown }).Capacitor = { isNativePlatform: () => true };
     const open = vi.spyOn(window, "open").mockReturnValue(null);

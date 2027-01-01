@@ -352,6 +352,7 @@ struct SettingsView: View {
             AutomationsSection(model: automations)
             ProvidersSection(model: providers)
             VoiceGesturesSection()
+            VoiceCheckSection()
             Section("Permissions") {
                 PermissionTiles()
                     .listRowBackground(Color.clear)
@@ -377,6 +378,50 @@ struct SettingsView: View {
         await jobs
         await models
         await system
+    }
+}
+
+// Which part of voice works on this phone: the microphone permission, Speech
+// Recognition, a recognizer for this language, and the server fallback. A
+// failure here names the missing piece instead of leaving the mic silent.
+struct VoiceCheckSection: View {
+    @State private var check: VoiceCheck?
+    @State private var asking = false
+
+    private var ready: Bool {
+        guard let check else { return false }
+        return check.microphone && check.speech && check.recognizerAvailable
+    }
+
+    var body: some View {
+        Section("Voice") {
+            if let check {
+                Label(check.summary, systemImage: ready ? "checkmark.circle.fill" : "exclamationmark.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(ready ? Theme.blue : Theme.secondary)
+                if check.speech, !check.locale.isEmpty {
+                    Text(check.onDevice ? "On-device model: available" : "On-device model: not installed for this language")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                }
+            } else {
+                ProgressView().tint(Theme.blue)
+            }
+            Button(asking ? "Checking…" : "Check the microphone") { Task { await run() } }
+                .disabled(asking)
+            Link(destination: URL(string: UIApplication.openSettingsURLString)!) {
+                Label("Open iOS Settings", systemImage: "gear")
+            }
+        }
+        .listRowBackground(Theme.surface.opacity(0.7))
+        .task { if check == nil { check = await VoiceCheck.read() } }
+    }
+
+    private func run() async {
+        asking = true
+        _ = await Voice().permissions(asking: true)
+        check = await VoiceCheck.read()
+        asking = false
     }
 }
 

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { originFromRequest } from "@/lib/googleToken";
-import { PLATFORMS, PROVIDERS, providerConfig, saveAccounts, type Platform, type SocialAccount } from "@/lib/social";
+import { PLATFORMS, PROVIDERS, resolveSocialProviderConfig, saveAccounts, type Platform, type SocialAccount } from "@/lib/social";
 
 export const runtime = "nodejs";
 
@@ -22,7 +22,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ platform: strin
   };
   const url = new URL(req.url);
   const code = url.searchParams.get("code");
-  const cfg = PLATFORMS.includes(platform) ? providerConfig(platform) : null;
+  const cfg = PLATFORMS.includes(platform) ? await resolveSocialProviderConfig(email, platform) : null;
   if (!cfg || !code || cookie(req, "social_state") !== `${platform}:${url.searchParams.get("state")}`) return back(`${raw}_error`);
 
   try {

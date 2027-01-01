@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { email: "+919999999999" } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
@@ -8,7 +8,11 @@ vi.mock("@/lib/github", () => ({ storeGithubToken: (...a: unknown[]) => store(..
 import { GET } from "@/app/api/connect/github/callback/route";
 
 const call = () => GET(new Request("https://app.example/api/connect/github/callback?code=c&state=s", { headers: { cookie: "gh_connect_state=s" } }));
-afterEach(() => { vi.restoreAllMocks(); store.mockReset(); });
+beforeEach(() => {
+  vi.stubEnv("GITHUB_CLIENT_ID", "gh-client-id");
+  vi.stubEnv("GITHUB_CLIENT_SECRET", "gh-client-secret");
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); store.mockReset(); });
 
 describe("GitHub connect callback", () => {
   it("says the token couldn't be saved when GitHub approved but storing fails", async () => {

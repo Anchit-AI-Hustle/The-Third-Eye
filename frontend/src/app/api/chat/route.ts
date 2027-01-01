@@ -1,4 +1,5 @@
 import { startAssistantMedia, studioVideoLink } from "@/lib/assistantMedia";
+import { undeliveredNotice } from "@/lib/reminderNotice";
 import { replicateConfigured } from "@/lib/replicate";
 import { explicitlyRequested } from "@/lib/explicitRequest";
 import { drawSvg } from "@/lib/svgArt";
@@ -25,7 +26,7 @@ import { getGithubAccessToken, runGithub } from "@/lib/github";
 import { cascadeOrder, LlmCascadeError, nativeGeminiFirst, userFacingOutage } from "@/lib/llmCascade";
 import { RIDE_SERVICES, rideLinks, type RideService } from "@/lib/rides";
 import { getTool, STUDIO_TOOLS } from "@/lib/studioTools";
-import { benchedReason, noteFailure } from "@/lib/providerHealth";
+import { benchedReason, noteFailure, storedModel } from "@/lib/providerHealth";
 import { attachedText, attachmentsAsText, cleanAttachments, geminiParts, isTextAttachment } from "@/lib/attachments";
 import { runBusinessAgent } from "@/lib/businessAgents";
 import { geminiTools } from "@/lib/tools/schemas";
@@ -52,12 +53,15 @@ import { gatherResearchRounds } from "@/lib/deepResearch";
 import { anchorStatus, isAnchorOperator } from "@/lib/anchor";
 import { modelFor } from "@/lib/llmCascade";
 import { CHECKLIST_INSTRUCTION, CHECKLIST_TOOLS, Checklist, classifyResult, resumeNote } from "@/lib/checklist";
+import { asksForRecordWrite, claimsRecordWrite, isWriteCall, NO_ACTION_CORRECTION, NO_ACTION_REPLY } from "@/lib/actionClaims";
 import { sendWhatsAppText, whatsappConfigured } from "@/lib/whatsapp";
+import { getWhatsAppBusinessConnection } from "@/lib/whatsappBusiness";
 import { fileFeatureRequest } from "@/lib/featureRequests";
 import { refundCredits, spendCredits } from "@/lib/credits";
 import { applyEffects } from "@/lib/nativeClient";
 import { DAYLOG_KEY, LOG_KINDS, activityBrief, addEntry, isLogKind, mergeLogs, summarize } from "@/lib/dailyLife";
 import { encodeMailHeader } from "@/lib/google/api";
+import { unbackedExternalClaims } from "@/lib/claimEvidence";
 
 export const runtime = "nodejs";
 // Fluid compute lets Hobby run 300s; a long tool sweep (twenty GitHub calls)
@@ -846,17 +850,24 @@ async function runTool(
           if (d.length >= 7) cleanDigits = d.startsWith("+") ? d.slice(1) : d;
         }
 
-        // If WhatsApp Cloud API is configured, dispatch directly via Meta Graph API
-        if (whatsappConfigured() && cleanDigits && message) {
-          try {
-            const sent = await sendWhatsAppText(cleanDigits, message);
-            if (sent) {
-              return {
-                result: `WhatsApp message successfully sent directly to ${resolvedName ? `${resolvedName} (+${cleanDigits})` : `+${cleanDigits}`}: "${message}".`,
-              };
+        // If the user signed in with Meta WhatsApp Business OR the deployment
+        // has WhatsApp Cloud API configured, dispatch directly via Meta Graph API.
+        if (cleanDigits && message) {
+          const userBiz = await getWhatsAppBusinessConnection(ctx.email).catch(() => null);
+          const canSendDirect = Boolean(userBiz) || whatsappConfigured();
+          if (canSendDirect) {
+            try {
+              const sent = userBiz
+                ? await sendWhatsAppText(cleanDigits, message, { phoneNumberId: userBiz.phoneNumberId, token: userBiz.token })
+                : await sendWhatsAppText(cleanDigits, message);
+              if (sent) {
+                return {
+                  result: `WhatsApp message successfully sent directly to ${resolvedName ? `${resolvedName} (+${cleanDigits})` : `+${cleanDigits}`}: "${message}".`,
+                };
+              }
+            } catch (err) {
+              console.error("WhatsApp direct send failed, falling back to deep link:", err);
             }
-          } catch (err) {
-            console.error("WhatsApp direct send failed, falling back to deep link:", err);
           }
         }
 
@@ -1392,15 +1403,22 @@ async function readLifeLog(ctx: RunContext, input: { date?: string; hour?: numbe
 async function listReminders(ctx: RunContext): Promise<string> {
   const sb = getDb();
   if (!sb || !ctx.email) return "Reminders need cloud sync configured.";
+  // Undelivered ones are listed too: a reminder that could not reach them and
+  // stopped trying is exactly what they need to hear about when they ask.
   const { data } = await sb
     .from("reminders")
-    .select("id, title, fire_at, recurrence")
+    .select("id, title, fire_at, recurrence, status, last_error")
     .eq("user_id", ctx.email)
-    .eq("status", "pending")
+    .in("status", ["pending", "undelivered"])
     .order("fire_at", { ascending: true });
   if (!data?.length) return "No pending reminders.";
   return data
-    .map((r) => `- ${r.title} · ${formatWhen(r.fire_at, ctx.timezone)}${r.recurrence ? ` (${r.recurrence})` : ""} (id: ${r.id})`)
+    .map((r) => {
+      if (r.status === "undelivered") {
+        return `- ${r.title} · could not reach you (${undeliveredNotice(r.last_error as string | null) ?? "delivery failed"}) · not retrying (id: ${r.id})`;
+      }
+      return `- ${r.title} · ${formatWhen(r.fire_at, ctx.timezone)}${r.recurrence ? ` (${r.recurrence})` : ""} (id: ${r.id})`;
+    })
     .join("\n");
 }
 
@@ -1777,6 +1795,10 @@ function convertHistory(history: Array<{ role: string; content: any }>): Content
 
 interface ChatRequest {
   message: string;
+  /** How long the caller will wait before it hangs up. The route stops starting
+   *  rounds inside it, so a long run ends with its open steps reported instead of
+   *  being cut mid-round with nothing to show. */
+  budgetMs?: number;
   /** The turn was spoken in a voice conversation and the reply will be read aloud. */
   voice?: boolean;
   attachments?: unknown;
@@ -2432,19 +2454,32 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
   // Set when the user stops the reply or closes the tab: no further model
   // round or tool call starts after that.
   let cancelled = req.signal.aborted;
+  // Set once the Gemini tool loop has been attempted, so the fallback does not
+  // run it a second time in the same reply.
+  let geminiTried = false;
   req.signal.addEventListener("abort", () => { cancelled = true; });
   const declOf = new Map<string, any>(tools[0].functionDeclarations.map((d: any) => [d.name, d]));
   const stream = new ReadableStream({
     cancel() { cancelled = true; },
     async start(controller) {
       const encoder = new TextEncoder();
+      // What the reply actually said, so the turn can be checked against the tool
+      // results before it closes. Text only: tool chatter is not a claim.
+      let replyText = "";
       const send = (event: string, data: any) => {
+        if (event === "text" && typeof data?.text === "string") replyText += data.text;
         if (cancelled) return;
         controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
       };
       // A native app gets its record changes written here and told which landed;
       // the website writes them itself.
       const done = async (data: { sideEffects?: { type: string; data: any }[] } & Record<string, unknown>) => {
+        // A sentence claiming an external action no tool result backs is corrected
+        // once, at the end, rather than holding the whole answer back: the reply has
+        // already streamed, so this names the correction instead of editing it away.
+        if (unbackedExternalClaims(replyText, toolResults).length) {
+          send("text", { text: "\n\nCorrection: part of that answer described an action the tools did not confirm, so it did not happen. I have not repeated it." });
+        }
         const db = getDb();
         if (native && db && email && data.sideEffects?.length) data.applied = await applyEffects(db, email, data.sideEffects);
         send("done", data);
@@ -2457,6 +2492,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
       // Real tools run so far this turn, on any tier.
       const toolsRun: string[] = [];
       const toolResults: { name: string; result: string }[] = [];
+      // Write tools that came back successful this turn. A reply may only say
+      // something was created, changed or sent when this is non-empty.
+      const writes: string[] = [];
 
       // Checklist calls are answered by the ledger, not runTool, and ordered
       // around the real tools in the same batch: plan/start first so the work is
@@ -2510,6 +2548,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             const key = typeof c.args?.action === "string" ? `${c.name} (${c.args.action})` : c.name;
             if (outcome === "failed") failures.set(key, out[i].result.slice(0, 200));
             else if (outcome === "ok") failures.delete(key);
+            if (outcome === "ok" && isWriteCall(c.name, c.args)) writes.push(c.name);
             checklist.record(outcome);
           }));
           if (p === 1 && checklist.planned) send("checklist", { steps: checklist.snapshot() });
@@ -2518,7 +2557,11 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
       };
       // Stop starting new rounds well inside maxDuration, so a long checklist
       // ends with its open steps reported instead of a stream cut mid-reply.
-      const deadline = Date.now() + (maxDuration - 15) * 1000;
+      // A caller that will hang up sooner than that says so, and its budget wins:
+      // the autopilot waits 50s, and this route used to plan for 285.
+      const ownMs = (maxDuration - 15) * 1000;
+      const askedMs = typeof body.budgetMs === "number" && Number.isFinite(body.budgetMs) ? Math.round(body.budgetMs) : ownMs;
+      const deadline = Date.now() + Math.max(10_000, Math.min(ownMs, askedMs));
 
       // Said before "done" whenever the ledger has open steps, so the closing
       // message cannot report more than was verified.
@@ -2530,6 +2573,13 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         if (gap) send("text", { text: gap });
       };
       const failed = () => [...failures.keys()];
+      // True when the text claims an action that no tool result backs: the user
+      // asked for something to be made or changed, and the model described it as
+      // done while no write tool returned success. Gated on the request as well
+      // as the words so a reply that lists the user's own records ("1. Saved in
+      // the cloud") is not mistaken for a claim about the assistant's work.
+      const unbacked = (text: string) =>
+        writes.length === 0 && asksForRecordWrite(message) && claimsRecordWrite(text);
       // Tools already ran (a mail may be sent) and no model can finish the
       // reply: say what ran rather than start the task again elsewhere.
       const endPartial = async () => {
@@ -2544,13 +2594,114 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           patienceMs: 30_000,
         }).catch(() => null);
         if (written?.text.trim()) {
-          send("text", { text: `${written.text}${openGap() ?? ""}` });
+          const text = unbacked(written.text) ? NO_ACTION_REPLY : written.text;
+          send("text", { text: `${text}${openGap() ?? ""}` });
           await done({ stop_reason: "partial", model: written.provider, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
           close();
           return;
         }
         send("text", { text: `Done so far: ${[...new Set(toolsRun)].join(", ")}. No AI provider is available to write the rest of the reply right now, so ask again in a minute to continue.${openGap() ?? ""}` });
         await done({ stop_reason: "partial", model: "none", memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
+        close();
+      };
+
+      // The Gemini tool loop, callable twice: first when Gemini is the chosen
+      // primary, and again when the free tool-calling cascade is down. One
+      // provider failing must not turn the assistant from doing the work into
+      // describing it.
+      const runGeminiTools = async (override?: ReturnType<NonNullable<typeof genAI>["getGenerativeModel"]>) => {
+        const gemini = override ?? model;
+        if (!gemini) throw new Error("Gemini not configured - using fallback provider.");
+        let loopGuard = 0;
+        let currentContents = contents;
+
+        let finished = false;
+        // Verified multi-step work needs room for plan, act, check and tick per step.
+        while (loopGuard++ < (checklist.planned ? 30 : 8) && Date.now() < deadline && !cancelled) {
+          // A hung call must not outlive the function: it times out into the fallback tiers.
+          const result = await gemini.generateContentStream({ contents: currentContents }, { timeout: Math.min(30_000, Math.max(5_000, deadline - Date.now())), signal: req.signal });
+
+          let fullText = "";
+          const functionCalls: Array<{ name: string; args: any }> = [];
+
+          for await (const chunk of result.stream) {
+            const parts = chunk.candidates?.[0]?.content?.parts;
+            if (!parts) continue;
+            for (const part of parts) {
+              if (part.text) { fullText += part.text; send("text", { text: part.text }); }
+              if (part.functionCall) functionCalls.push({ name: part.functionCall.name, args: part.functionCall.args });
+            }
+          }
+
+          if (!functionCalls.length && !fullText.trim()) {
+            if (loopGuard > 1) {
+              send("text", { text: openGap() ?? "Done." });
+              await saveMemory(email, memory, memoryStore);
+              await done({ stop_reason: "end_turn", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
+              close();
+              return;
+            }
+            throw new Error("empty gemini response");
+          }
+
+          if (functionCalls.length > 0) {
+            const assistantParts: Part[] = [];
+            if (fullText) assistantParts.push({ text: fullText });
+            for (const fc of functionCalls) {
+              assistantParts.push({ functionCall: { name: fc.name, args: fc.args } });
+              send("tool", { name: fc.name, input: fc.args });
+            }
+
+            const toolResults = await execute(functionCalls);
+            // The result, not just the call: the autopilot refuses to report an
+            // action unless a tool result from this run says it happened.
+            toolResults.forEach((tr, i) => send("toolResult", { name: functionCalls[i]?.name ?? "", result: String(tr.result ?? "").slice(0, 400) }));
+
+            const toolResponseParts: Part[] = toolResults.map((tr, i) => {
+              if (tr.sideEffect) {
+                if (tr.sideEffect.type === "batch" && Array.isArray(tr.sideEffect.data)) {
+                  sideEffects.push(...tr.sideEffect.data);
+                } else {
+                  sideEffects.push(tr.sideEffect);
+                }
+              }
+              return {
+                functionResponse: {
+                  name: functionCalls[i].name,
+                  response: { result: tr.result },
+                },
+              };
+            });
+
+            currentContents = [
+              ...currentContents,
+              { role: "model", parts: assistantParts },
+              { role: "user", parts: toolResponseParts },
+            ];
+            continue;
+          }
+
+          if (unbacked(fullText)) send("text", { text: NO_ACTION_CORRECTION });
+          reportShortfall();
+          await saveMemory(email, memory, memoryStore);
+          await done({ stop_reason: "end_turn", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
+          // Best-effort, non-blocking: don't hold the stream open (which keeps the
+          // client's composer locked) while the embedding + insert run.
+          if (email && fullText) void rememberExchange(email, message, fullText).catch(() => {});
+          finished = true;
+          break;
+        }
+
+        if (!finished) {
+          // "say continue" is for a person in the app. An unattended run has
+          // nobody to say it, and its report would carry the instruction as if
+          // it were the answer.
+          const limitLine = body.budgetMs
+            ? "I've reached the time limit for this run."
+            : `I've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.`;
+          send("text", { text: `${openGap() ?? ""}\n\n${limitLine}` });
+          await done({ stop_reason: "max_steps", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
+        }
         close();
       };
 
@@ -2591,87 +2742,8 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
         if (!nativeGeminiFirst(attachments.some((a) => !isTextAttachment(a.mimeType)))) throw new Error(`Primary provider is ${cascadeOrder()[0]}, using it first.`);
         const geminiBenched = await benchedReason("gemini");
         if (geminiBenched) throw new Error(`Gemini skipped (${geminiBenched}) - using fallback provider.`);
-        let loopGuard = 0;
-        let currentContents = contents;
-
-        let finished = false;
-        // Verified multi-step work needs room for plan, act, check and tick per step.
-        while (loopGuard++ < (checklist.planned ? 30 : 8) && Date.now() < deadline && !cancelled) {
-          // A hung call must not outlive the function: it times out into the fallback tiers.
-          const result = await model.generateContentStream({ contents: currentContents }, { timeout: Math.min(30_000, Math.max(5_000, deadline - Date.now())), signal: req.signal });
-
-          let fullText = "";
-          const functionCalls: Array<{ name: string; args: any }> = [];
-
-          for await (const chunk of result.stream) {
-            const parts = chunk.candidates?.[0]?.content?.parts;
-            if (!parts) continue;
-            for (const part of parts) {
-              if (part.text) { fullText += part.text; send("text", { text: part.text }); }
-              if (part.functionCall) functionCalls.push({ name: part.functionCall.name, args: part.functionCall.args });
-            }
-          }
-
-          if (!functionCalls.length && !fullText.trim()) {
-            if (loopGuard > 1) {
-              send("text", { text: openGap() ?? "Done." });
-              await saveMemory(email, memory, memoryStore);
-              await done({ stop_reason: "end_turn", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
-              close();
-              return;
-            }
-            throw new Error("empty gemini response");
-          }
-
-          if (functionCalls.length > 0) {
-            const assistantParts: Part[] = [];
-            if (fullText) assistantParts.push({ text: fullText });
-            for (const fc of functionCalls) {
-              assistantParts.push({ functionCall: { name: fc.name, args: fc.args } });
-              send("tool", { name: fc.name, input: fc.args });
-            }
-
-            const toolResults = await execute(functionCalls);
-
-            const toolResponseParts: Part[] = toolResults.map((tr, i) => {
-              if (tr.sideEffect) {
-                if (tr.sideEffect.type === "batch" && Array.isArray(tr.sideEffect.data)) {
-                  sideEffects.push(...tr.sideEffect.data);
-                } else {
-                  sideEffects.push(tr.sideEffect);
-                }
-              }
-              return {
-                functionResponse: {
-                  name: functionCalls[i].name,
-                  response: { result: tr.result },
-                },
-              };
-            });
-
-            currentContents = [
-              ...currentContents,
-              { role: "model", parts: assistantParts },
-              { role: "user", parts: toolResponseParts },
-            ];
-            continue;
-          }
-
-          reportShortfall();
-          await saveMemory(email, memory, memoryStore);
-          await done({ stop_reason: "end_turn", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
-          // Best-effort, non-blocking: don't hold the stream open (which keeps the
-          // client's composer locked) while the embedding + insert run.
-          if (email && fullText) void rememberExchange(email, message, fullText).catch(() => {});
-          finished = true;
-          break;
-        }
-
-        if (!finished) {
-          send("text", { text: `${openGap() ?? ""}\n\nI've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.` });
-          await done({ stop_reason: "max_steps", model: MODEL, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
-        }
-        close();
+        geminiTried = true;
+        await runGeminiTools();
       } catch (err) {
         if (cancelled) { close(); return; }
         const geminiStatus = Number(String(err).match(/\[(\d{3})/)?.[1] ?? 0);
@@ -2719,6 +2791,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
               for (const c of calls) send("tool", { name: c.name, input: c.args });
 
               const results = await execute(calls);
+              results.forEach((tr, i) => send("toolResult", { name: calls[i]?.name ?? "", result: String(tr.result ?? "").slice(0, 400) }));
               results.forEach((tr, i) => {
                 if (tr.sideEffect) {
                   if (tr.sideEffect.type === "batch" && Array.isArray(tr.sideEffect.data)) sideEffects.push(...tr.sideEffect.data);
@@ -2730,7 +2803,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             }
 
             if (!out.content?.trim()) throw new Error("empty tool fallback");
-            send("text", { text: out.content });
+            send("text", { text: unbacked(out.content) ? NO_ACTION_REPLY : out.content });
             reportShortfall();
             await saveMemory(email, memory, memoryStore);
             await done({ stop_reason: "fallback_tools", model: `${usedProvider}:${usedModel}`, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
@@ -2739,7 +2812,9 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             break;
           }
           if (!fallbackFinished) {
-            send("text", { text: `${openGap() ?? ""}\n\nI've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.` });
+            // Same rule as the other max-steps exit: an unattended run has nobody
+            // to say "continue", and the sentence would land in its report.
+            send("text", { text: `${openGap() ?? ""}\n\n${body.budgetMs ? "I've reached the time limit for this run." : `I've reached the time or step limit for one reply - say "continue" and I'll pick up from the first open step.`}` });
             await done({ stop_reason: "max_steps", model: `${usedProvider}:${usedModel}`, memory: memoryStore, sideEffects, checklist: checklist.snapshot(), failed: failed() });
           }
           tier2Handled = true;
@@ -2754,6 +2829,60 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
           // Otherwise tier 2 is unavailable too; fall through to tier 3.
         }
         if (tier2Handled) return;
+
+        // The free tool-calling cascade is down - its keys are rate-limited or
+        // missing. Gemini speaks function calling too, so run its loop before
+        // dropping to a text-only answer: one provider failing must not turn
+        // the assistant from doing the work into describing it. Skipped when
+        // Gemini was already the path that just failed.
+        if (!geminiTried && genAI && Date.now() < deadline - 15_000) {
+          geminiTried = true;
+          // A provider row that is not benched can still name a retired model:
+          // the configured gemini-2.5-flash answers 404 "no longer available to
+          // new users" while gemini-lite on the same key serves. So try the
+          // model the health table says is answering first, then the configured
+          // one, and record what each says.
+          const liteModel = process.env.GEMINI_LITE_MODEL?.trim()
+            || (await storedModel("gemini-lite").catch(() => null))
+            || "gemini-3.1-flash-lite";
+          const liteBenched = await benchedReason("gemini-lite").catch(() => null);
+          const primaryBenched = await benchedReason("gemini").catch(() => null);
+          const candidates: Array<{ provider: string; model: string; benched: string | null }> = [
+            { provider: "gemini-lite", model: liteModel, benched: liteBenched },
+            { provider: "gemini", model: MODEL, benched: primaryBenched },
+          ];
+          const tried: string[] = [];
+          for (const c of candidates) {
+            if (c.benched) { tried.push(`${c.provider}: benched`); continue; }
+            try {
+              await runGeminiTools(genAI.getGenerativeModel({ model: c.model, systemInstruction, tools, generationConfig }));
+              return;
+            } catch (geminiErr) {
+              const text = String(geminiErr);
+              tried.push(`${c.provider} ${c.model}: ${text.slice(0, 160)}`);
+              const status = Number(text.match(/\[(\d{3})/)?.[1] ?? 0);
+              if (status) await noteFailure(c.provider, c.model, status, text).catch(() => {});
+            }
+          }
+          if (tried.length) console.error("chat: gemini tool fallback exhausted:", tried.join(" | ").slice(0, 400));
+        }
+
+        // This path has no tools at all, so an action the user asked for cannot
+        // be carried out. Answering it in prose is exactly how "Task X created
+        // and assigned to Anchit" was said with no row behind it: refuse in the
+        // server's own words instead of letting a model narrate the work.
+        if (asksForRecordWrite(message)) {
+          // A tool may already have run and written something before the model
+          // connection died (the Gemini fallback gets one call in, then loses
+          // the next). Report that from its result instead of hiding it behind
+          // a refusal - the work happened, so the side effect has to reach the
+          // app.
+          if (toolsRun.length) { await endPartial(); return; }
+          send("text", { text: NO_ACTION_REPLY });
+          await done({ stop_reason: "no_action_tools", model: "none", memory: memoryStore, sideEffects: [] });
+          close();
+          return;
+        }
 
         // Tier 3: the multi-provider cascade for a plain-text answer so the
         // assistant stays at least conversational. Tools are unavailable on
@@ -2795,7 +2924,7 @@ async function chat(req: NextRequest, identity: Awaited<ReturnType<typeof identi
             maxTokens: 2500,
             patienceMs: 30_000,
           }));
-          send("text", { text: out.text });
+          send("text", { text: unbacked(out.text) ? NO_ACTION_REPLY : out.text });
           await saveMemory(email, memory, memoryStore);
           await done({ stop_reason: "fallback", model: out.provider, memory: memoryStore, sideEffects });
           if (email && out.text) void rememberExchange(email, message, out.text).catch(() => {});

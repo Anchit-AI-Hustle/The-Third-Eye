@@ -146,8 +146,13 @@ export async function answer(link: WhatsAppLink, token: string, body: string, at
   }
 
   const turn = await chatTurn(token, body, link, attachments);
-  await applySideEffects(link.user_id, turn.effects);
+  const applied = await applySideEffects(link.user_id, turn.effects);
   const parts = [turn.text || "Done."];
+  // The reply is composed after the writes now, so a write the database refused
+  // is said out loud instead of being reported as done.
+  if (applied.failed.length) {
+    parts.push(`⚠️ Couldn't save: ${applied.failed.join(", ")}. Nothing else was affected - say the word and I'll try again.`);
+  }
   const links = linksFrom(turn.effects);
   if (links.length) parts.push(links.join("\n"));
   if (turn.confirm) parts.push(`*Confirm before I act:* ${turn.confirm.summary}\nReply *YES* to go ahead or *NO* to cancel.`);
