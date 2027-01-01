@@ -7,6 +7,7 @@
 const KOKORO_URL = "https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js";
 const MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX";
 export const NATURAL_VOICE_KEY = "jarvis_natural_voice";
+export const VOICE_PROFILE_KEY = "jarvis_voice_profile";
 const DEFAULT_VOICE = "bm_george";
 // One failure may be a lost GPU device; a run of them means this machine can't.
 const MAX_FAILURES = 3;
@@ -21,9 +22,13 @@ let failures = 0;
 let progress = 0;
 let current: HTMLAudioElement | null = null;
 let generation = 0;
+let gnaniReady: boolean | null = null;
+let gnaniChecking: Promise<boolean> | null = null;
+let gnaniFailures = 0;
 
 export const naturalVoiceProgress = () => progress;
 export const naturalVoiceSupported = () => typeof navigator !== "undefined" && "gpu" in navigator;
+export const gnaniVoiceReady = () => gnaniReady === true;
 
 // On by default on a computer; on a phone it waits to be switched on, since
 // the voice is an 86 MB download a mobile data plan should not pay unasked.
@@ -94,6 +99,60 @@ export function kokoroVoice(agent?: Speaker): string {
   return british ? "bf_emma" : "af_heart";
 }
 
+export async function checkGnaniVoice(): Promise<boolean> {
+  if (gnaniReady !== null) return gnaniReady;
+  if (typeof fetch !== "function") { gnaniReady = false; return false; }
+  gnaniChecking ??= (async () => {
+    try {
+      const r = await fetch("/api/tts", { method: "GET", cache: "no-store", signal: AbortSignal.timeout(4000) });
+      if (!r.ok) { gnaniReady = false; return false; }
+      const data = (await r.json().catch(() => null)) as { configured?: boolean } | null;
+      gnaniReady = Boolean(data?.configured);
+      return gnaniReady;
+    } catch {
+      gnaniReady = false;
+      return false;
+    } finally {
+      gnaniChecking = null;
+    }
+  })();
+  return gnaniChecking;
+}
+
+export function savedVoiceProfile(): string {
+  try {
+    return (localStorage.getItem(VOICE_PROFILE_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+async function renderGnani(text: string, opts?: { gender?: string; gnaniVoice?: string }): Promise<string | null> {
+  if (!text.trim()) return null;
+  const profile = savedVoiceProfile();
+  const voice = opts?.gnaniVoice || profile || undefined;
+  const gender = opts?.gender === "female" ? "female" : "male";
+  try {
+    const r = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, voice, gender }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!r.ok) {
+      if (r.status === 503 || ++gnaniFailures >= MAX_FAILURES) gnaniReady = false;
+      return null;
+    }
+    const blob = await r.blob();
+    if (!blob.size) return null;
+    gnaniFailures = 0;
+    return URL.createObjectURL(blob);
+  } catch {
+    if (++gnaniFailures >= MAX_FAILURES) gnaniReady = false;
+    return null;
+  }
+}
+
 async function render(tts: Kokoro, text: string, voice: string): Promise<string | null> {
   try {
     const audio = await tts.generate(text, { voice, speed: 1.05 });
@@ -106,18 +165,17 @@ async function render(tts: Kokoro, text: string, voice: string): Promise<string 
   }
 }
 
-/** Speaks text sentence by sentence. False when the voice isn't usable, so the caller can fall back. */
-export async function speakNatural(text: string, o: { voice?: string; volume?: number; onStart?: () => void; onEnd?: () => void }): Promise<boolean> {
-  const tts = await loadNaturalVoice();
-  if (!tts) return false;
+async function playSentences(
+  sentences: string[],
+  renderOne: (sentence: string) => Promise<string | null>,
+  o: { volume?: number; onStart?: () => void; onEnd?: () => void }
+): Promise<boolean> {
   const id = ++generation;
-  const sentences = splitSentences(text);
-  const voice = o.voice ?? DEFAULT_VOICE;
-  let url = await render(tts, sentences[0] ?? "", voice);
+  let url = await renderOne(sentences[0] ?? "");
   if (!url) return false;
   for (let i = 0; url && id === generation; i++) {
     // The next sentence renders while this one plays.
-    const pending = i + 1 < sentences.length ? render(tts, sentences[i + 1], voice) : null;
+    const pending = i + 1 < sentences.length ? renderOne(sentences[i + 1]) : null;
     const playing = url;
     const played = await new Promise<boolean>((done) => {
       const a = new Audio(playing);
@@ -136,6 +194,24 @@ export async function speakNatural(text: string, o: { voice?: string; volume?: n
   return true;
 }
 
+/** Speaks text sentence by sentence. Prefers native Gnani (/api/tts) with consistent gender/profile lock, falling back to Kokoro WebGPU, then false for system voice. */
+export async function speakNatural(text: string, o: { voice?: string; gender?: string; gnaniVoice?: string; volume?: number; onStart?: () => void; onEnd?: () => void }): Promise<boolean> {
+  const sentences = splitSentences(text);
+  if (!sentences.length) return false;
+
+  // 1) Native Gnani (Timbre v3.0 gender-locked human voice or Anchit Voice Clone option).
+  if (await checkGnaniVoice()) {
+    const ok = await playSentences(sentences, (s) => renderGnani(s, { gender: o.gender, gnaniVoice: o.gnaniVoice }), o);
+    if (ok) return true;
+  }
+
+  // 2) On-device Kokoro WebGPU neural fallback.
+  const tts = await loadNaturalVoice();
+  if (!tts) return false;
+  const voice = o.voice ?? DEFAULT_VOICE;
+  return playSentences(sentences, (s) => render(tts, s, voice), o);
+}
+
 export function stopNatural() {
   generation++;
   current?.pause();
@@ -146,4 +222,5 @@ export function stopNatural() {
 /** Test-only. */
 export function resetNaturalVoice() {
   model = null; loading = null; failed = false; failures = 0; progress = 0; current = null;
+  gnaniReady = null; gnaniChecking = null; gnaniFailures = 0;
 }

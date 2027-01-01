@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect } from "react";
-import { kokoroVoice, loadNaturalVoice, naturalVoiceOn, naturalVoiceReady, speakNatural, stopNatural } from "@/lib/naturalVoice";
+import { checkGnaniVoice, gnaniVoiceReady, kokoroVoice, loadNaturalVoice, naturalVoiceOn, naturalVoiceReady, speakNatural, stopNatural } from "@/lib/naturalVoice";
 import { downsample, encodeWav, PcmClip, TARGET_RATE } from "@/lib/pcmClip";
 
 import { useWakeLock } from "./useWakeLock";
@@ -725,9 +725,17 @@ export function useTTS(agent?: TTSVoice) {
     // a reply never waits on a download.
     // The neural voice is English only; another script goes to a voice of that language.
     const native = scriptLang(clean);
-    if (!native && naturalVoiceOn()) {
-      if (naturalVoiceReady()) { if (await speakNatural(clean, { voice: natural, volume, onStart })) return; }
-      else void loadNaturalVoice();
+    const lockedGender = gender === "female" ? "female" : "male";
+    if (naturalVoiceOn()) {
+      if (gnaniVoiceReady()) {
+        if (await speakNatural(clean, { voice: natural, gender: lockedGender, volume, onStart })) return;
+      } else {
+        void checkGnaniVoice();
+      }
+      if (!native) {
+        if (naturalVoiceReady()) { if (await speakNatural(clean, { voice: natural, gender: lockedGender, volume, onStart })) return; }
+        else void loadNaturalVoice();
+      }
     }
     const voices = await waitForVoices(1500);
     await new Promise<void>((resolve) => {
